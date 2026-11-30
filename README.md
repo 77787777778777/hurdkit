@@ -38,6 +38,18 @@ The Docker backend (`make toolchain-docker`) is not covered by the shell; it nee
 
 The 3p source checkouts (`mig`, `gnumach`, `glibc`, `hurd`, `9pfs`, `libpciaccess`) are pinned to verified commits. The image pipeline needs none of them; they are fetched by `make toolchain` via `fetch-3p`. `make -C toolchain ...` assumes `3p/` is already present.
 
+### goonix
+
+`flake.scm` gives the same shell to [goonix](https://github.com/hurdkit/goonix), a GNU Guix with flakes; its lock is `guix.lock`. The packages come from the Guix that runs the command. `guix shell` enters the shell anywhere in the checkout once the directory is authorized:
+
+```sh
+echo "$PWD" >> ~/.config/guix/shell-authorized-directories
+guix shell          # or, for direnv: "use guix" in .envrc
+make base
+```
+
+The shell has no `fuse` package: `nbdfuse` and the scripts take the setuid `fusermount3` from the host's `PATH` (`/run/privileged/bin` on Guix System, `/run/wrappers/bin` on NixOS), so `make provision` does not work in a `--pure` shell. The shell sets no `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH` or `LIBRARY_PATH`: the `x86_64-gnu` cross compiler would read them too and take the host's Linux headers, so `gcc-toolchain` is in it without those search paths, and its compilers find the kernel headers, GMP, MPFR and MPC by themselves. Enter it from a plain terminal rather than from inside `nix develop`: the `NIX_STORE` of a Nix shell makes Guix's linker wrapper leave out the run paths of the programs it links. `bash tests/goonix-shell.t` checks the shell; without goonix it is skipped.
+
 ## Main targets
 
 | Target | What it does |
@@ -89,6 +101,7 @@ Tunables (image version, URL, MD5, memory, CPU count, SSH port, root password, g
 ```
 Makefile              # image pipeline + toolchain entry points
 nix/                  # flake.nix + flake.lock (development shell)
+flake.scm, guix.lock  # the same development shell as a goonix flake
 toolchain/            # cross toolchain orchestration (host-local and docker backends)
 scripts/              # prepare_base.sh, provision_base.sh, provision_guest.py, repair_filesystem.sh, partition.sh
 skills/BOOT.md        # detailed boot/provisioning skill
