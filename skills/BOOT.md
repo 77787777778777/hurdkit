@@ -796,30 +796,39 @@ Every one of these was hit while building this pipeline.
 
 ## Known issue: ext2 without a journal
 
-The root filesystem of the Hurd image is ext2 **without a journal**. The guest
-creates and removes tens of thousands of files during `apt-get upgrade`, and
-its shutdown path does not flush the inode and block bitmaps to disk. The
-resulting image passes the boot test, but `e2fsck -fn` reports:
+**Fixed in hurd for current images; `scripts/repair_filesystem.sh` remains
+as a safety net for older images and hard VM kills.**
+
+The Debian Hurd image's root filesystem is ext2 without a journal. Shutdown
+sync now frees inodes unlinked while still open (see
+`diskfs_S_startup_dosync` in `3p/hurd/libdiskfs/init-startup.c`), so a clean
+`syncfs -s /` + `poweroff` leaves the filesystem fsck-clean. Note plain
+`sync` is asynchronous on Hurd; use `syncfs -s`.
+
+Verify a clean shutdown leaves the filesystem clean by booting a throwaway
+overlay, syncing and powering off in the guest, then checking the stopped
+overlay before any offline repair:
 
 ```
-Deleted inode <n> has zero dtime.
-Block bitmap differences: -(33875--34388) ...
-Inode bitmap differences: -1691 -8193 ...
-Free blocks count wrong ...
+NAME=fsckcheck SSH_PORT=18453 DAEMONIZE=1 WAIT_SSH=180s \
+  scripts/hurd_vm.sh virtio
+ssh -i img/keys/root_p384 -p 18453 \
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  root@127.0.0.1 'syncfs -s /'
+ssh -i img/keys/root_p384 -p 18453 \
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  root@127.0.0.1 'poweroff' || true
+while kill -0 "$(cat img/tmp/fsckcheck.pid)" 2>/dev/null; do sleep 2; done
+bash scripts/fsck_qcow2.sh --check img/tmp/fsckcheck.snapshot.qcow2
 ```
 
-Facts established while investigating this:
+The first SSH command must succeed; the second is expected to lose its
+session when the guest powers off, so its exit status is ignored. Check
+the overlay only after QEMU has exited.
 
-- The pristine image is clean (`e2fsck -fn` exits 0), so the inconsistency is
-  created by the guest, not by the download or by the offline preparation.
-- Running `sync` (twice) in the guest before `poweroff` does **not** fix it.
-- The metadata itself is intact; only the bookkeeping is stale, so
-  `e2fsck -fy` repairs the image completely (a second `e2fsck -fn` then exits 0).
-
-That is why `scripts/repair_filesystem.sh` repairs the filesystem offline after the
-guest has powered off. The repair works on the image itself, through
-`qemu-nbd` -> `nbdfuse`, with `e2fsck` opening the partition by its offset,
-so no conversion to a raw file is needed.
+`scripts/repair_filesystem.sh` still repairs older/hard-killed images offline
+after poweroff, through `qemu-nbd` -> `nbdfuse` with `e2fsck` opening the
+partition by its offset, so no raw conversion is needed.
 
 ## How to update it
 
