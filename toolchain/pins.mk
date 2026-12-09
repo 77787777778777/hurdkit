@@ -11,7 +11,9 @@
 	hurd:https://github.com/hurdkit/hurd.git \
 	parted:https://git.savannah.gnu.org/git/parted.git \
 	9pfs:https://github.com/hurdkit/9pfs.git \
-	libpciaccess:https://gitlab.freedesktop.org/xorg/lib/libpciaccess.git
+	libpciaccess:https://gitlab.freedesktop.org/xorg/lib/libpciaccess.git \
+	libgcrypt:https://github.com/gpg/libgcrypt.git \
+	libgpg-error:https://github.com/gpg/libgpg-error.git
 
 # Verified commits the toolchain builds against (keyed by repo name,
 # "repo:sha"). Matches the 3P_PINS that used to live in toolchain/Makefile.
@@ -25,7 +27,9 @@
 	hurd:@hurdkit \
 	parted:35909e6ae55fdfbde03c449a0ca170dda6bbbd3b \
 	9pfs:@hurdkit \
-	libpciaccess:e33aa5fd28f63b9842e36c1a8a954577eec042e3
+	libpciaccess:e33aa5fd28f63b9842e36c1a8a954577eec042e3 \
+	libgcrypt:089ff0edf61ba829714a568778087eeac5b0df82 \
+	libgpg-error:39d7b85a7d69975f1dfec5a0add10b4d57dcfc9e
 
 # Where to fetch a pinned commit when it is not reachable from origin.
 3P_PIN_REMOTES := \

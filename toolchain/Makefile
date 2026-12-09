@@ -38,6 +38,7 @@ GCC_VER      := 15.3.0
 .PHONY: all toolchain toolchain-clean fetch \
 	binutils gcc1 gnumach gnumach-kernel glibc gcc2 \
 	mig hurd hurd-headers libpciaccess libtrivfs libmachdev libirqhelp libuuid \
+	gpg-error gcrypt \
 	hurd-libstore parted storeio hurd-servers \
 	virtio-9p virtio-balloon virtio-blk virtio-net 9pfs verify-vm \
 	clean tooldir 3p-pin glibc-rebuild overlay-headers \
@@ -121,7 +122,7 @@ all: toolchain
 
 ifeq ($(BACKEND),hostlocal)
 
-toolchain: 3p-pin fetch binutils gcc1 gnumach mig glibc gcc2 hurd libpciaccess libtrivfs libirqhelp 9pfs virtio-9p
+toolchain: 3p-pin fetch binutils gcc1 gnumach mig glibc gcc2 gpg-error gcrypt hurd libpciaccess libtrivfs libirqhelp 9pfs virtio-9p
 
 fetch: 3p-pin | $(SRC) $(BUILD)
 	cd $(SRC) && \
@@ -523,6 +524,121 @@ libmachdev: hurd libtrivfs
 	fi
 	@echo "=== gate: libmachdev ==="
 	ls $(PREFIX)/lib/libmachdev.a $(PREFIX)/include/hurd/machdev.h >/dev/null
+
+# Pinned library versions: the skip predicates and gates below
+# must match the SHAs in pins.mk (libgpg-error 39d7b85a = 1.57,
+# libgcrypt 089ff0ed = 1.11.3); bump all three together.
+GPGRT_VER := 1.57
+GCRYPT_VER := 1.11.3
+
+# libgpg-error (gnulib) honours --disable-rpath, keeping this
+# host's $HOME/opt path out of the installed DSO (no other prefix
+# library carries an RPATH); the content-aware gate then skips
+# only when the installed header carries the pinned version
+# string, so a pin bump rebuilds instead of silently keeping
+# the old library.
+gpg-error: hurd
+	@if [ -e "$(PREFIX)/lib/libgpg-error.a" ] && [ -e "$(PREFIX)/lib/libgpg-error.so" ] \
+	    && [ -e "$(PREFIX)/include/gpgrt.h" ] \
+	    && grep -q '^#define GPG_ERROR_VERSION "$(GPGRT_VER)"' $(PREFIX)/include/gpg-error.h 2>/dev/null \
+	    && ! $(PREFIX)/bin/x86_64-gnu-readelf -d $(PREFIX)/lib/libgpg-error.so.0 2>/dev/null | grep -q 'R\(PATH\|UNPATH\)'; then \
+	    echo "(skipping: libgpg-error already installed)"; \
+	else \
+	    echo "gpg-error: (re)building (installed copy missing or version differs from 3p/libgpg-error)"; \
+	    rm -rf $(BUILD)/gpg-error-src $(BUILD)/gpg-error && \
+	    cp -a $(REPO_ROOT)/3p/libgpg-error $(BUILD)/gpg-error-src && \
+	    cd $(BUILD)/gpg-error-src && \
+	    autoreconf -if && \
+	    mkdir -p $(BUILD)/gpg-error && cd $(BUILD)/gpg-error && \
+	    PATH=$(PREFIX)/bin:$$PATH \
+	    CC=$(PREFIX)/bin/x86_64-gnu-gcc \
+	    CPPFLAGS="-I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	    $(BUILD)/gpg-error-src/configure \
+	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
+	        --enable-static --disable-nls --disable-doc --disable-languages \
+	        --disable-rpath && \
+	    PATH=$(PREFIX)/bin:$$PATH make -j$(NPROC) && \
+	    PATH=$(PREFIX)/bin:$$PATH make install; \
+	fi
+	@echo "=== gate: libgpg-error ==="
+	ls $(PREFIX)/lib/libgpg-error.a $(PREFIX)/lib/libgpg-error.so \
+	    $(PREFIX)/include/gpg-error.h >/dev/null
+	@grep -q '^#define GPG_ERROR_VERSION "$(GPGRT_VER)"' $(PREFIX)/include/gpg-error.h || { \
+	    echo "gate: installed gpg-error.h is not version $(GPGRT_VER) (stale or clobbered prefix?)" >&2; exit 1; }
+	$(PREFIX)/bin/x86_64-gnu-readelf -h $(PREFIX)/lib/libgpg-error.so.0 \
+	    | grep -q 'Machine:.*X86-64'
+	@! $(PREFIX)/bin/x86_64-gnu-readelf -d $(PREFIX)/lib/libgpg-error.so.0 \
+	    | grep -q 'R\(PATH\|UNPATH\)'
+
+# libgcrypt in the prefix: real crypto backend for downstream
+# consumers that need ECC/HASH primitives in the guest (e.g.
+# netmach's P-384 identity backend), statically or dynamically.
+# NOT wired into 3p/hurd: trans/random is built only under
+# HAVE_LIBGCRYPT, but hurd-servers excludes trans and no Hurd
+# recipe here sets PKG_CONFIG_PATH, so Hurd's PKG_CHECK_MODULES
+# finds the host's libgcrypt.pc (version 1.12.4-unknown) instead
+# of this prefix copy -- enabling random later needs explicit
+# cross pkg-config wiring plus shipping libgcrypt.so.20 in the
+# image.  Follows the libmachdev recipe: configure the pinned
+# 3p/libgcrypt copy out-of-tree for the cross target and install
+# into the prefix.  Plain libtool has no --disable-rpath
+# (that is gnulib's, used by libgpg-error above; libgcrypt's
+# configure warns "unrecognized options"), so strip the
+# baked-in $HOME/opt RPATH from the installed DSO with
+# patchelf after install (patchelf is a required host tool,
+# checked like meson/ninja for libpciaccess).  The skip predicate
+# deliberately repeats every gate check below (files, version,
+# RPATH): a prefix installed by an older recipe that baked in an
+# RPATH matches the version but must be rebuilt, not wedged
+# against the gate erroring on every rerun.  The usual Hurd sed
+# deleting the AC_NO_EXECUTABLES block is a no-op here (libgcrypt has no such
+# block, only an AM_CONDITIONAL), so it is omitted; the gate
+# requires both the static archive (static consumers link it
+# directly) and the shared object + header, and links a static
+# smoke binary so a broken -lgcrypt/-lgpg-error pair fails here
+# rather than in a downstream consumer.
+gcrypt: gpg-error
+	@command -v patchelf >/dev/null 2>&1 || { \
+	    echo "gcrypt: patchelf is required on the host"; exit 1; \
+	}
+	@if [ -e "$(PREFIX)/lib/libgcrypt.a" ] && [ -e "$(PREFIX)/lib/libgcrypt.so" ] \
+	    && grep -q '^#define GCRYPT_VERSION "$(GCRYPT_VER)"' $(PREFIX)/include/gcrypt.h 2>/dev/null \
+	    && ! $(PREFIX)/bin/x86_64-gnu-readelf -d $(PREFIX)/lib/libgcrypt.so.20 2>/dev/null | grep -q 'R\(PATH\|UNPATH\)'; then \
+	    echo "(skipping: libgcrypt already installed)"; \
+	else \
+	    echo "gcrypt: (re)building (installed copy missing or version differs from 3p/libgcrypt)"; \
+	    rm -rf $(BUILD)/gcrypt-src $(BUILD)/gcrypt && \
+	    cp -a $(REPO_ROOT)/3p/libgcrypt $(BUILD)/gcrypt-src && \
+	    cd $(BUILD)/gcrypt-src && \
+	    autoreconf -if && \
+	    mkdir -p $(BUILD)/gcrypt && cd $(BUILD)/gcrypt && \
+	    PATH=$(PREFIX)/bin:$$PATH \
+	    CC=$(PREFIX)/bin/x86_64-gnu-gcc \
+	    CPPFLAGS="-I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	    $(BUILD)/gcrypt-src/configure \
+	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
+	        --enable-static --disable-doc && \
+	    PATH=$(PREFIX)/bin:$$PATH make -j$(NPROC) && \
+	    PATH=$(PREFIX)/bin:$$PATH make install && \
+	    patchelf --remove-rpath $(PREFIX)/lib/libgcrypt.so.20; \
+	fi
+	@echo "=== gate: libgcrypt ==="
+	ls $(PREFIX)/lib/libgcrypt.a $(PREFIX)/include/gcrypt.h >/dev/null
+	@grep -q '^#define GCRYPT_VERSION "$(GCRYPT_VER)"' $(PREFIX)/include/gcrypt.h || { \
+	    echo "gate: installed gcrypt.h is not version $(GCRYPT_VER) (stale or clobbered prefix?)" >&2; exit 1; }
+	$(PREFIX)/bin/x86_64-gnu-readelf -h $(PREFIX)/lib/libgcrypt.so.20 \
+	    | grep -q 'Machine:.*X86-64'
+	@! $(PREFIX)/bin/x86_64-gnu-readelf -d $(PREFIX)/lib/libgcrypt.so.20 \
+	    | grep -q 'R\(PATH\|UNPATH\)'
+	@printf '#include <gcrypt.h>\nconst char *smoke(void){return gcry_check_version(0);}\nint main(void){return smoke()?0:1;}\n' \
+	    > $(BUILD)/gcrypt-smoke.c && \
+	$(PREFIX)/bin/x86_64-gnu-gcc -c $(BUILD)/gcrypt-smoke.c -o $(BUILD)/gcrypt-smoke.o && \
+	$(PREFIX)/bin/x86_64-gnu-gcc $(BUILD)/gcrypt-smoke.o \
+	    $(PREFIX)/lib/libgcrypt.a $(PREFIX)/lib/libgpg-error.a \
+	    -lpthread -o $(BUILD)/gcrypt-smoke && \
+	! $(PREFIX)/bin/x86_64-gnu-readelf -d $(BUILD)/gcrypt-smoke \
+	    | grep -q 'NEEDED.*\(gcrypt\|gpg-error\)' && \
+	echo "gate: static gcrypt smoke link ok"
 
 # libstore in the prefix: the Hurd patched parted needs libstore at its
 # configure and link time, and libstore's "part" store class needs parted.
@@ -1028,7 +1144,7 @@ toolchain: 3p-pin Dockerfile.hurd-x86_64-gnu docker-stages.sh
 binutils gcc1 gcc2 gnumach mig glibc: toolchain
 	@echo "stages $@ are run by the container above (binutils -> gcc2, incl. MIG)"
 
-hurd libpciaccess 9pfs verify-vm: toolchain
+hurd gpg-error gcrypt libpciaccess 9pfs verify-vm: toolchain
 	@echo "stage $@ is not implemented in the docker backend yet;"
 	@echo "run it host-local: make -C toolchain $@ BACKEND=hostlocal"
 	@echo "(MIG, the Hurd headers and glibc are installed in the prefix;"

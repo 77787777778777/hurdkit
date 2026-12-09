@@ -23,6 +23,7 @@ Host-local (default):
 make -C toolchain toolchain          # stages 0–8: fetch … 9pfs
 make -C toolchain 9pfs               # build just the verification ELF
 make -C toolchain libpciaccess       # cross-build libpciaccess (GNU/Hurd target)
+make -C toolchain gcrypt             # cross-build libgcrypt (+ libgpg-error) for downstream crypto consumers
 make -C toolchain verify-vm          # V2–V4 against the Hurd VM
 ```
 
@@ -33,7 +34,7 @@ them to the verified commits. `make -C toolchain ...` (this directory)
 assumes `3p/` is present.
 
 The 3p sources the toolchain builds against (`mig`, `glibc`, `gnumach`,
-`hurd`, `9pfs`, `libpciaccess`) are pinned to the exact commits that were
+`hurd`, `9pfs`, `libpciaccess`, `libgcrypt`, `libgpg-error`) are pinned to the exact commits that were
 verified for this build; `3p/9pfs` is pristine upstream master (the extra link
 libraries it needs are passed from the wrapper, not patched in).
 `make -C toolchain 3p-pin` checks them out — it runs automatically
@@ -119,10 +120,12 @@ Known limits (by design — the overlay is opt-in):
   overlay-only header edits compatible with the installed libraries, or
   rebuild/install the matching library first and re-seed.
 - The Docker backend does not implement overlay seeding or the later
-  host-local consumer stages (`hurd`, `libpciaccess`, `9pfs`, virtio,
-  `hurd-servers`); use the host-local backend for overlay builds.
+  host-local consumer stages (`hurd`, `gpg-error`, `gcrypt`,
+  `libpciaccess`, `9pfs`, virtio, `hurd-servers`); use the host-local
+  backend for overlay builds.
 - `storeio` and the prefix-installing library targets (`hurd`, `libtrivfs`,
-  `libirqhelp`, `libmachdev`, `hurd-libstore`, `glibc`, `mig`) deliberately
+  `libirqhelp`, `libmachdev`, `hurd-libstore`, `gpg-error`, `gcrypt`,
+  `glibc`, `mig`) deliberately
   keep using `$(PREFIX)/include`: they *produce* the shared prefix headers
   and libraries, so overlay-first include order there could create a
   self-referential install. The content-aware gates on those targets detect

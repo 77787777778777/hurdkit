@@ -88,7 +88,8 @@ Semantics that matter:
   before expecting an image target to pick them up. Direct toolchain
   targets rebuild their copied trees.
 - Prefix-producing targets (`glibc`, `mig`, `hurd`, `libtrivfs`,
-  `libirqhelp`, `libmachdev`, `hurd-libstore`, `storeio`) intentionally do
+  `libirqhelp`, `libmachdev`, `hurd-libstore`, `gpg-error`, `gcrypt`,
+  `storeio`) intentionally do
   not consume the overlay. Their content-aware gates repair a clobbered
   prefix instead. The Docker backend likewise has no overlay seeding.
 
