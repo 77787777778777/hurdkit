@@ -63,7 +63,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # or stale; standalone runs can point BASE_IMG anywhere.
 BASE_IMG="${BASE_IMG:-${REPO_ROOT}/img/hurd.packages.qcow2}"
 VIRTIO_DIR="${VIRTIO_DIR:-${HOME}/src/virtio}"
-VIRTIO_BALLOON_BIN="${VIRTIO_BALLOON_BIN:-${VIRTIO_DIR}/virtio-balloon}"
+VIRTIO_BALLOON_BIN="${VIRTIO_BALLOON_BIN:-${VIRTIO_DIR}/legacy/virtio-balloon}"
 SSH_PORT="${SSH_PORT:-2222}"
 SSH_HOST="${SSH_HOST:-127.0.0.1}"
 MODE="${MODE:-main}"

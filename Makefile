@@ -92,7 +92,16 @@ SHARE_DIR     := $(CURDIR)/$(IMG_DIR)/share
 VIRTIO_DIR    ?= $(HOME)/src/virtio
 VIRTIO_NET_DIR ?= $(VIRTIO_DIR)
 VNET_IMG       ?= $(IMG_DIR)/hurd.vnet.qcow2
-VIRTIO_9P_BIN := $(VIRTIO_DIR)/virtio-9p
+# The toolchain builds the default (legacy/INTx) variant: binaries land
+# under legacy/ and must run against the guest's pre-MSI-X system
+# libraries.  Stage exactly those binaries, never a stale top-level
+# MSI-X build left by a VIRTIO_MSIX=1 experiment.
+VIRTIO_9P_BIN := $(VIRTIO_DIR)/legacy/virtio-9p
+VIRTIO_BALLOON_BIN := $(VIRTIO_DIR)/legacy/virtio-balloon
+VIRTIO_BLK_BIN := $(VIRTIO_DIR)/legacy/virtio-blk
+VIRTIO_BLK_CLIENT_BIN := $(VIRTIO_DIR)/legacy/vblk-client
+VIRTIO_NET_BIN := $(VIRTIO_NET_DIR)/legacy/virtio-net
+VIRTIO_NET_CLIENT_BIN := $(VIRTIO_NET_DIR)/legacy/vnet-client
 # The gnumach source checkout used for the kernel build. Override this to
 # build a worktree instead of the pinned 3p checkout.
 GNUMACH_DIR   ?= 3p/gnumach
@@ -596,7 +605,7 @@ virtio-net-test: virtio-net $(TEST_IMG)
 # into the packages image via CUSTOM_OVERLAY.
 virtio-net-image: virtio-net $(TEST_IMG) $(BUILD)/hurd-servers/.stamp
 	$(MKDIR_P) $(TMP_DIR)/vnet-overlay/hurd $(TMP_DIR)/vnet-overlay/etc/network
-	cp $(VIRTIO_NET_DIR)/virtio-net $(TMP_DIR)/vnet-overlay/hurd/virtio-net
+	cp $(VIRTIO_NET_BIN) $(TMP_DIR)/vnet-overlay/hurd/virtio-net
 	chmod 755 $(TMP_DIR)/vnet-overlay/hurd/virtio-net
 	# Stage the freshly built pfinet too: without this the image silently
 	# runs the packages image's Debian pfinet and pfinet changes never
@@ -640,7 +649,7 @@ virtio-net-connectivity-test: virtio-net-image
 # at boot.
 virtio-bench-image: $(IMG_DIR)/hurd.bench.qcow2
 
-$(IMG_DIR)/hurd.bench.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py $(BUILD)/hurd/storeio/storeio.static $(VIRTIO_DIR)/virtio-9p 3p/9pfs/9pfs $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp
+$(IMG_DIR)/hurd.bench.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py $(BUILD)/hurd/storeio/storeio.static $(VIRTIO_9P_BIN) 3p/9pfs/9pfs $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp
 	rm -rf $(TMP_DIR)/bench-overlay
 	$(MKDIR_P) $(TMP_DIR)/bench-overlay/hurd
 	cp $(BUILD)/hurd/storeio/storeio.static $(TMP_DIR)/bench-overlay/hurd/storeio-fixed
@@ -649,7 +658,7 @@ $(IMG_DIR)/hurd.bench.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts/prov
 	# guest runs the packages image's Debian pfinet; see virtio-net-image).
 	cp $(BUILD)/hurd-servers/pfinet/pfinet $(TMP_DIR)/bench-overlay/hurd/pfinet
 	chmod 755 $(TMP_DIR)/bench-overlay/hurd/pfinet
-	cp $(VIRTIO_DIR)/virtio-9p $(TMP_DIR)/bench-overlay/hurd/virtio-9p
+	cp $(VIRTIO_9P_BIN) $(TMP_DIR)/bench-overlay/hurd/virtio-9p
 	chmod 755 $(TMP_DIR)/bench-overlay/hurd/virtio-9p
 	cp 3p/9pfs/9pfs $(TMP_DIR)/bench-overlay/hurd/9pfs
 	chmod 755 $(TMP_DIR)/bench-overlay/hurd/9pfs
@@ -664,10 +673,10 @@ $(IMG_DIR)/hurd.bench.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts/prov
 # driver under test.  Used by the net-vnet leg of `make virtio-bench MODE=net`.
 virtio-bench-vnet-image: $(IMG_DIR)/hurd.bench-vnet.qcow2
 
-$(IMG_DIR)/hurd.bench-vnet.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py $(VIRTIO_NET_DIR)/virtio-net $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp
+$(IMG_DIR)/hurd.bench-vnet.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py $(VIRTIO_NET_BIN) $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp
 	rm -rf $(TMP_DIR)/bench-vnet-overlay
 	$(MKDIR_P) $(TMP_DIR)/bench-vnet-overlay/hurd $(TMP_DIR)/bench-vnet-overlay/etc/network
-	cp $(VIRTIO_NET_DIR)/virtio-net $(TMP_DIR)/bench-vnet-overlay/hurd/virtio-net
+	cp $(VIRTIO_NET_BIN) $(TMP_DIR)/bench-vnet-overlay/hurd/virtio-net
 	chmod 755 $(TMP_DIR)/bench-vnet-overlay/hurd/virtio-net
 	# Stage the freshly built pfinet (provenance trap: see virtio-net-image).
 	cp $(BUILD)/hurd-servers/pfinet/pfinet $(TMP_DIR)/bench-vnet-overlay/hurd/pfinet
@@ -699,7 +708,7 @@ $(IMG_DIR)/hurd.bench-vnet.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts
 $(BUILD)/hurd/storeio/storeio.static:
 	$(MAKE) -C toolchain storeio CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
-$(VIRTIO_DIR)/virtio-9p:
+$(VIRTIO_9P_BIN):
 	$(MAKE) -C toolchain virtio-9p VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
 3p/9pfs/9pfs:
@@ -711,14 +720,20 @@ GNUMACH_SOURCES := $(shell find $(GNUMACH_DIR) -type f -not -path '*/.git/*' 2>/
 $(BUILD)/gnumach-kernel/gnumach: $(GNUMACH_SOURCES)
 	$(MAKE) -C toolchain gnumach-kernel GNUMACH_NCPUS=$(GNUMACH_NCPUS) GNUMACH_TICKLESS=$(GNUMACH_TICKLESS) GNUMACH_DEVICE_DRIVERS=$(GNUMACH_DEVICE_DRIVERS) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
-$(VIRTIO_NET_DIR)/virtio-net:
+$(VIRTIO_NET_BIN):
 	$(MAKE) -C toolchain virtio-net VIRTIO_DIR=$(VIRTIO_NET_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
 $(VIRTIO_DIR)/virtio-blk.static:
 	$(MAKE) -C toolchain virtio-blk-static VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
-$(VIRTIO_DIR)/virtio-balloon:
+$(VIRTIO_BALLOON_BIN):
 	$(MAKE) -C toolchain virtio-balloon VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+
+$(VIRTIO_BLK_BIN) $(VIRTIO_BLK_CLIENT_BIN):
+	$(MAKE) -C toolchain virtio-blk VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+
+$(VIRTIO_NET_CLIENT_BIN):
+	$(MAKE) -C toolchain virtio-net VIRTIO_DIR=$(VIRTIO_NET_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
 # Build the vm image: hurd.vm.qcow2 layered on hurd.packages.qcow2, shipping
 # the tickless gnumach kernel, hurd servers/translators, all four virtio
@@ -736,8 +751,8 @@ hurd-vm-image: $(HURD_VM_IMG)
 $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py \
         $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp \
         $(BUILD)/hurd-servers/libpipe/libpipe.so.0.3 \
-        $(VIRTIO_DIR)/virtio-balloon $(VIRTIO_DIR)/virtio-blk.static \
-        $(VIRTIO_NET_DIR)/virtio-net $(VIRTIO_DIR)/virtio-9p \
+        $(VIRTIO_BALLOON_BIN) $(VIRTIO_DIR)/virtio-blk.static \
+        $(VIRTIO_NET_BIN) $(VIRTIO_9P_BIN) \
         $(BUILD)/hurd/storeio/storeio.static \
         3p/9pfs/9pfs cfg/grub.cfg cfg/network/interfaces $(HURD_SOURCES)
 	rm -rf $(HURD_OVERLAY_DIR)
@@ -789,10 +804,10 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
 	cp $(BUILD)/hurd-servers/libpipe/libpipe.so.0.3 $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/libpipe.so.0.3 || exit 1; \
 	chmod 755 $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/libpipe.so.0.3
 	# Virtio drivers and 9pfs translator.
-	cp $(VIRTIO_DIR)/virtio-balloon $(HURD_OVERLAY_DIR)/hurd/virtio-balloon
+	cp $(VIRTIO_BALLOON_BIN) $(HURD_OVERLAY_DIR)/hurd/virtio-balloon
 	cp $(VIRTIO_DIR)/virtio-blk.static $(HURD_OVERLAY_DIR)/hurd/virtio-blk.static
-	cp $(VIRTIO_NET_DIR)/virtio-net $(HURD_OVERLAY_DIR)/hurd/virtio-net
-	cp $(VIRTIO_DIR)/virtio-9p      $(HURD_OVERLAY_DIR)/hurd/virtio-9p
+	cp $(VIRTIO_NET_BIN) $(HURD_OVERLAY_DIR)/hurd/virtio-net
+	cp $(VIRTIO_9P_BIN)      $(HURD_OVERLAY_DIR)/hurd/virtio-9p
 	cp 3p/9pfs/9pfs                 $(HURD_OVERLAY_DIR)/hurd/9pfs
 	chmod 755 $(HURD_OVERLAY_DIR)/hurd/virtio-balloon \
 	    $(HURD_OVERLAY_DIR)/hurd/virtio-blk.static \
@@ -874,18 +889,18 @@ run-smp-tests:
 # Boot the guest and run the virtio benchmark matrix (block, filesystem, 9pfs,
 # network).  See scripts/virtio_bench.sh and stuff/benchmark_plan.md.
 # Boots hurd.bench.qcow2 (hurdkit gnumach + fixed storeio via CUSTOM_OVERLAY).
-virtio-bench: $(IMG_DIR)/hurd.bench.qcow2 $(IMG_DIR)/hurd.bench-vnet.qcow2 $(VIRTIO_DIR)/virtio-blk $(VIRTIO_NET_DIR)/virtio-net
+virtio-bench: $(IMG_DIR)/hurd.bench.qcow2 $(IMG_DIR)/hurd.bench-vnet.qcow2 $(VIRTIO_BLK_BIN) $(VIRTIO_NET_BIN)
 	$(MKDIR_P) $(TMP_DIR)
 	SSH_HOST="$(SSH_HOST)" SSH_PORT="$(SSH_PORT)" REUSE="$(REUSE)" \
 		GDB="$(GDB)" MODE="$(MODE)" BENCH_RUNS="$(BENCH_RUNS)" \
 		BENCH_JSON="$(BENCH_JSON)" RAM_MB="2048" \
 		BASE_IMG="$(abspath $(IMG_DIR)/hurd.bench.qcow2)" \
 		VIRTIO_DIR="$(VIRTIO_DIR)" VIRTIO_NET_DIR="$(VIRTIO_NET_DIR)" \
-		VIRTIO_9P_BIN="$(VIRTIO_DIR)/virtio-9p" \
-		VIRTIO_BLK_BIN="$(VIRTIO_DIR)/virtio-blk" \
-		VBLK_CLIENT_BIN="$(VIRTIO_DIR)/vblk-client" \
-		VIRTIO_NET_BIN="$(VIRTIO_NET_DIR)/virtio-net" \
-		VIRTIO_NET_CLIENT_BIN="$(VIRTIO_NET_DIR)/vnet-client" \
+		VIRTIO_9P_BIN="$(VIRTIO_9P_BIN)" \
+		VIRTIO_BLK_BIN="$(VIRTIO_BLK_BIN)" \
+		VBLK_CLIENT_BIN="$(VIRTIO_BLK_CLIENT_BIN)" \
+		VIRTIO_NET_BIN="$(VIRTIO_NET_BIN)" \
+		VIRTIO_NET_CLIENT_BIN="$(VIRTIO_NET_CLIENT_BIN)" \
 		NINEPFS_BIN="$(REPO_ROOT)/3p/9pfs/9pfs" \
 		bash scripts/virtio_bench.sh
 

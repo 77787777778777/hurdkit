@@ -72,7 +72,7 @@ E1000_ADDR="${E1000_ADDR-}"
 SSH_KEY_DIR="${SSH_KEY_DIR:-${REPO_ROOT}/img/keys}"
 SSH_KEY="${SSH_KEY_DIR}/root_p384"
 VIRTIO_DIR="${VIRTIO_DIR:-${HOME}/src/virtio}"
-VIRTIO_9P_BIN="${VIRTIO_9P_BIN:-${VIRTIO_DIR}/virtio-9p}"
+VIRTIO_9P_BIN="${VIRTIO_9P_BIN:-${VIRTIO_DIR}/legacy/virtio-9p}"
 P9FS_BIN="${P9FS_BIN:-${REPO_ROOT}/3p/9pfs/9pfs}"
 
 for f in "$BASE_IMG" "$SSH_KEY" "$VIRTIO_9P_BIN" "$P9FS_BIN"; do

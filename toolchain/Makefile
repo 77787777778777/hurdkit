@@ -8,7 +8,11 @@
 # 1.3.1 tarball does not register the basic C types the Hurd .defs files use.
 
 REPO_ROOT := $(abspath ..)
-PREFIX    := $(HOME)/opt/x86_64-gnu
+# Install prefix for the cross toolchain.  A per-checkout prefix is
+# selected via the environment (`PREFIX=... make ...`); `?=` honors
+# both the environment and the command line.  The docker backend
+# below ignores this and always uses ~/opt/x86_64-gnu.
+PREFIX    ?= $(HOME)/opt/x86_64-gnu
 # Per-checkout build/output dirs under the repo root (see the top-level
 # Makefile): a shared ~/work dir lets concurrent checkouts rm -rf each
 # other's trees mid-build. PREFIX stays shared on purpose: it holds the
@@ -1016,7 +1020,7 @@ virtio-9p: hurd libpciaccess libtrivfs libirqhelp
 	$(MAKE) -C $(VIRTIO_DIR) clean
 	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
 	@echo "=== gate: virtio-9p ==="
-	file $(VIRTIO_DIR)/virtio-9p
+	file $(VIRTIO_DIR)/legacy/virtio-9p
 
 # The repo Makefile's default target builds the translator and both
 # daemons in one pass, so this reuses the same invocation and gates on the
@@ -1025,7 +1029,7 @@ virtio-balloon: hurd libpciaccess libirqhelp
 	$(MAKE) -C $(VIRTIO_DIR) clean
 	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
 	@echo "=== gate: virtio-balloon ==="
-	file $(VIRTIO_DIR)/virtio-balloon
+	file $(VIRTIO_DIR)/legacy/virtio-balloon
 
 # Same build and gate shape as virtio-balloon: the repo Makefile's
 # default target already builds the blk driver, so this only names the
@@ -1036,8 +1040,8 @@ virtio-blk: hurd libpciaccess libirqhelp
 	$(MAKE) -C $(VIRTIO_DIR) clean
 	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
 	@echo "=== gate: virtio-blk ==="
-	file $(VIRTIO_DIR)/virtio-blk
-	file $(VIRTIO_DIR)/vblk-client
+	file $(VIRTIO_DIR)/legacy/virtio-blk
+	file $(VIRTIO_DIR)/legacy/vblk-client
 
 # Static build of virtio-blk: links all Hurd libs (including libpciaccess.a)
 # into a single self-contained binary named virtio-blk.static, suitable for
@@ -1073,14 +1077,14 @@ virtio-blk-static: libmachdev libpciaccess
 	    exit 1; \
 	fi
 	$(PREFIX)/bin/x86_64-gnu-gcc -static \
-	    $(VIRTIO_DIR)/virtio-blk.o \
-	    $(VIRTIO_DIR)/virtio-blk-dev.o \
-	    $(VIRTIO_DIR)/virtio-blk-req.o \
-	    $(VIRTIO_DIR)/virtio-blk-hurd.o \
-	    $(VIRTIO_DIR)/virtio-blk-machdev.o \
-	    $(VIRTIO_DIR)/virtio-pool.o \
-	    $(VIRTIO_DIR)/virtio-pci.o \
-	    $(VIRTIO_DIR)/virtio-queue.o \
+	    $(VIRTIO_DIR)/legacy/virtio-blk.o \
+	    $(VIRTIO_DIR)/legacy/virtio-blk-dev.o \
+	    $(VIRTIO_DIR)/legacy/virtio-blk-req.o \
+	    $(VIRTIO_DIR)/legacy/virtio-blk-hurd.o \
+	    $(VIRTIO_DIR)/legacy/virtio-blk-machdev.o \
+	    $(VIRTIO_DIR)/legacy/virtio-pool.o \
+	    $(VIRTIO_DIR)/legacy/virtio-pci.o \
+	    $(VIRTIO_DIR)/legacy/virtio-queue.o \
 	    -o $(VIRTIO_DIR)/virtio-blk.static -pthread \
 	    -Wl,--start-group \
 	    -lmachdev -lshouldbeinlibc -lihash -lports -liohelp -lfshelp \
@@ -1097,8 +1101,8 @@ virtio-net: hurd libpciaccess libirqhelp
 	$(MAKE) -C $(VIRTIO_DIR) clean
 	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
 	@echo "=== gate: virtio-net ==="
-	file $(VIRTIO_DIR)/virtio-net
-	file $(VIRTIO_DIR)/vnet-client
+	file $(VIRTIO_DIR)/legacy/virtio-net
+	file $(VIRTIO_DIR)/legacy/vnet-client
 
 # Clean the virtio driver build artifacts in VIRTIO_DIR.
 virtio-clean:
