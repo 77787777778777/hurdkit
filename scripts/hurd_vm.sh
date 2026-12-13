@@ -36,6 +36,7 @@
 #   TMPIMG        overlay path (default img/tmp/hurd.vm.snapshot.qcow2,
 #                 or img/tmp/<NAME>.snapshot.qcow2 when NAME is set)
 #   RAM_MB        guest memory in MiB (default 2048)
+#   CPU_NUM       guest vCPU count (default 1; e.g. CPU_NUM=2 for SMP boots)
 #   MODE          boot mode: virtio or rumpdisk (default virtio);
 #                 may also be given as the first argument
 #   REUSE         "1" boot against an existing overlay instead of recreating it
@@ -74,6 +75,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")"/.. && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && pwd)"
+# shellcheck source=scripts/nbd_image.sh
+source "$SCRIPT_DIR/scripts/nbd_image.sh"
 
 NAME="${NAME:-}"
 SSH_PORT="${SSH_PORT:-3333}"
@@ -102,7 +105,11 @@ AUX_DISK_SIZE_GB="${AUX_DISK_SIZE_GB:-}"
 AUX_REUSE="${AUX_REUSE:-0}"
 AUX_IMG="${AUX_IMG:-${REPO_ROOT}/img/tmp/hurd.vm.aux.qcow2}"
 AUX_SLOT="${AUX_SLOT:-0x9}"
-CPU_NUM=1
+CPU_NUM="${CPU_NUM:-1}"
+if ! [[ "$CPU_NUM" =~ ^[0-9]+$ ]] || [[ "$CPU_NUM" == "0" ]]; then
+    echo "hurd_vm: CPU_NUM='$CPU_NUM' is not a positive integer" >&2
+    exit 2
+fi
 
 SSH_KEY_DIR="${SSH_KEY_DIR:-${REPO_ROOT}/img/keys}"
 SSH_KEY="${SSH_KEY_DIR}/root_p384"
@@ -186,13 +193,10 @@ fi
 # fallbacks.  Killing the nbdfuse daemon also detaches the mount.
 cleanup_aux() {
     if [[ -n "${AUX_DISK:-}" ]]; then
-        fusermount3 -u "$(dirname "$AUX_DISK")" 2>/dev/null \
-            || fusermount3 -u "$AUX_DISK" 2>/dev/null \
-            || fusermount3 -uz "$(dirname "$AUX_DISK")" 2>/dev/null \
-            || true
-        [[ -n "${AUX_NFUSE_PID:-}" ]] && kill "$AUX_NFUSE_PID" 2>/dev/null || true
+        nbd_unmount_file "$AUX_DISK"
+        nbd_stop_daemon "${AUX_NFUSE_PID:-}"
     fi
-    [[ -n "${AUX_QNBD_PID:-}" ]] && kill "$AUX_QNBD_PID" 2>/dev/null || true
+    nbd_stop_daemon "${AUX_QNBD_PID:-}"
     rm -rf "${AUX_TMP:-}" 2>/dev/null || true
 }
 
@@ -201,12 +205,10 @@ prepare_aux_disk() {
         echo "hurd_vm: AUX_DISK_SIZE_GB must be a positive integer, got '$AUX_DISK_SIZE_GB'" >&2
         exit 2
     fi
-    for tool in qemu-img qemu-nbd nbdfuse mkfs.ext2; do
-        if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "hurd_vm: $tool is required to prepare the aux disk" >&2
-            exit 1
-        fi
-    done
+    if ! nbd_require_tools qemu-img qemu-nbd nbdfuse mkfs.ext2; then
+        echo "hurd_vm: required to prepare the aux disk" >&2
+        exit 1
+    fi
 
     if [[ "$AUX_REUSE" == "1" && -f "$AUX_IMG" ]]; then
         echo "hurd_vm: reusing aux disk $AUX_IMG"
@@ -224,29 +226,11 @@ prepare_aux_disk() {
         AUX_NFUSE_PID=""
         trap cleanup_aux EXIT
 
-        qemu-nbd -k "$AUX_SOCK" -f qcow2 "$AUX_IMG" > "$AUX_TMP/qemu-nbd.log" 2>&1 &
-        AUX_QNBD_PID=$!
-        for i in $(seq 1 50); do
-            [[ -S "$AUX_SOCK" ]] && break
-            sleep 0.2
-        done
-        if [[ ! -S "$AUX_SOCK" ]]; then
-            echo "hurd_vm: qemu-nbd did not create its socket" >&2
-            cat "$AUX_TMP/qemu-nbd.log" >&2
+        if ! nbd_start "$AUX_IMG" qcow2 "$AUX_SOCK" "$AUX_DISK" "$AUX_TMP"; then
             exit 1
         fi
-
-        nbdfuse "$AUX_DISK" --unix "$AUX_SOCK" > "$AUX_TMP/nbdfuse.log" 2>&1 &
-        AUX_NFUSE_PID=$!
-        for i in $(seq 1 50); do
-            [[ -f "$AUX_DISK" ]] && break
-            sleep 0.2
-        done
-        if [[ ! -f "$AUX_DISK" ]]; then
-            echo "hurd_vm: nbdfuse did not create its file" >&2
-            cat "$AUX_TMP/nbdfuse.log" >&2
-            exit 1
-        fi
+        AUX_QNBD_PID="$NBD_QEMU_NBD_PID"
+        AUX_NFUSE_PID="$NBD_NBDFUSE_PID"
 
         # -F: format a regular file; -O ^has_journal: match the Hurd root
         # image, whose ext2 has no journal (Hurd's ext2fs ignores it).
@@ -278,6 +262,97 @@ if [[ -n "$AUX_DISK_SIZE_GB" ]]; then
     prepare_aux_disk
 fi
 
+# Raw-mount the overlay for a debugfs operation, retrying the mount
+# itself a few times (nbdfuse/qemu-nbd startup races).  Sets the
+# globals RAW_RMNT (mount dir) and RAW_PART_FILE (e2fsprogs target);
+# pair with raw_unmount_overlay.  Must not be called in command
+# substitution: the globals would be lost in the subshell.
+raw_mount_overlay() {
+    local attempt
+    RAW_RMNT=""
+    RAW_PART_FILE=""
+    for attempt in 1 2 3; do
+        RAW_RMNT="$(mktemp -d)"
+        if RAW_PART_FILE="$(bash "$SCRIPT_DIR/scripts/mount_image.sh" --raw "$TMPIMG" "$RAW_RMNT" 2>/dev/null)"; then
+            return 0
+        fi
+        rmdir "$RAW_RMNT" 2>/dev/null || true
+        RAW_RMNT=""
+        sleep 2
+    done
+    return 1
+}
+
+raw_unmount_overlay() {
+    [[ -n "${RAW_RMNT:-}" ]] || return 0
+    bash "$SCRIPT_DIR/scripts/unmount_image.sh" "$RAW_RMNT"
+    rmdir "$RAW_RMNT" 2>/dev/null || true
+    RAW_RMNT=""
+}
+
+# Edit one file in the overlay image offline through debugfs over the
+# qemu-nbd + nbdfuse raw view, with verification and retries.  The
+# fuse2fs mount is deliberately not used for writes: it buffers data in
+# its own process (and daemonizes, so its recorded PID is not the
+# daemon), which silently loses injected files when teardown stops the
+# daemons; the unix_io tools fsync through the chain instead.  A debugfs
+# rewrite occasionally does not take effect before the verification read,
+# so the whole edit+verify retries with a fresh raw mount (3 attempts)
+# instead of failing the boot; callers previously had to wrap boots in
+# retries for the same flake.
+#
+#   debugfs_edit_file <path> <content-file> <mode-octal> [extra sif lines...]
+#
+# <path> is the in-image absolute path to replace (e.g.
+# /etc/network/interfaces); <content-file> is the new content on the
+# host; <mode-octal> is passed to debugfs sif (e.g. 0100644).  Extra
+# arguments are additional debugfs sif commands (e.g. "uid 0").  The
+# replaced file is verified by reading it back and comparing bytes with
+# <content-file>.  Returns non-zero after the final attempt; the caller
+# owns the user-facing failure message and exit.
+debugfs_edit_file() {
+    local path="$1" content="$2" mode="$3"
+    shift 3
+    local part_file dbgfs attempt dir base
+    dir="$(dirname "$path")"
+    base="$(basename "$path")"
+    for attempt in 1 2 3; do
+        if ! raw_mount_overlay; then
+            echo "hurd_vm: raw mount failed for $path (attempt $attempt)" >&2
+            sleep 2
+            continue
+        fi
+        part_file="$RAW_PART_FILE"
+        dbgfs="$(mktemp)"
+        {
+            printf 'rm %s\n' "$path"
+            printf 'cd %s\n' "$dir"
+            printf 'write %s %s\n' "$content" "$base"
+            printf 'sif %s mode %s\n' "$base" "$mode"
+            local sif
+            for sif in "$@"; do
+                printf 'sif %s %s\n' "$base" "$sif"
+            done
+            printf 'quit\n'
+        } > "$dbgfs"
+        debugfs -w -f "$dbgfs" "$part_file" >/dev/null 2>&1 || true
+        rm -f "$dbgfs"
+        local verify_out
+        verify_out="$(mktemp)"
+        if debugfs -R "dump $path $verify_out" "$part_file" >/dev/null 2>&1 \
+            && cmp -s "$content" "$verify_out"; then
+            rm -f "$verify_out"
+            raw_unmount_overlay
+            return 0
+        fi
+        rm -f "$verify_out"
+        echo "hurd_vm: edit of $path did not verify (attempt $attempt)" >&2
+        raw_unmount_overlay
+        sleep 2
+    done
+    return 1
+}
+
 # ---------------------------------------------------------------------------
 # Inject the correct /etc/network/interfaces for the boot mode.
 # The overlay image is shared between virtio and rumpdisk modes, but each
@@ -289,7 +364,7 @@ fi
 # ("(ipc/mig) server died"), breaking SSH.
 # ---------------------------------------------------------------------------
 inject_interfaces() {
-    local rmnt part_file tmpf dbgfs
+    local tmpf
     case "$MODE" in
         virtio)
             # cfg/network/interfaces already ships only /dev/vnet0; nothing to do.
@@ -297,13 +372,6 @@ inject_interfaces() {
             ;;
         rumpdisk)
             echo "hurd_vm: injecting /etc/network/interfaces for rumpdisk mode (/dev/eth0)..."
-            # Edit the filesystem offline with debugfs over the qemu-nbd +
-            # nbdfuse raw view.  The fuse2fs mount is not used for writes:
-            # fuse2fs buffers data in its own process (and daemonizes, so
-            # its recorded PID is not the daemon), which silently loses
-            # injected files when the teardown stops the daemons.
-            rmnt="$(mktemp -d)"
-            part_file="$(bash "$SCRIPT_DIR/scripts/mount_image.sh" --raw "$TMPIMG" "$rmnt")"
             tmpf="$(mktemp)"
             cat > "$tmpf" <<'EOF'
 # This file describes the network interfaces available on your system
@@ -319,26 +387,12 @@ iface lo inet loopback
 auto /dev/eth0
 iface /dev/eth0 inet dhcp
 EOF
-            dbgfs="$(mktemp)"
-            cat > "$dbgfs" <<DEBUGFS
-rm /etc/network/interfaces
-cd /etc/network
-write $tmpf interfaces
-sif interfaces mode 0100644
-sif interfaces uid 0
-sif interfaces gid 0
-quit
-DEBUGFS
-            debugfs -w -f "$dbgfs" "$part_file" >/dev/null 2>&1 || true
-            rm -f "$tmpf" "$dbgfs"
-            if ! debugfs -R "cat /etc/network/interfaces" "$part_file" 2>/dev/null | grep -q '^auto /dev/eth0$'; then
+            if ! debugfs_edit_file /etc/network/interfaces "$tmpf" 0100644 "uid 0" "gid 0"; then
                 echo "hurd_vm: interfaces injection failed" >&2
-                bash "$SCRIPT_DIR/scripts/unmount_image.sh" "$rmnt"
-                rmdir "$rmnt" 2>/dev/null || true
+                rm -f "$tmpf"
                 exit 1
             fi
-            bash "$SCRIPT_DIR/scripts/unmount_image.sh" "$rmnt"
-            rmdir "$rmnt" 2>/dev/null || true
+            rm -f "$tmpf"
             ;;
     esac
 }
@@ -355,7 +409,7 @@ select_grub_entry() {
     # only rewrites a reused overlay that a previous rumpdisk run left at
     # entry 1.  Editing the base image would desync it from cfg/grub.cfg,
     # so only the throwaway overlay is touched.
-    local rmnt part_file tmpf dbgfs want
+    local part_file tmpf want
     if [[ "$MODE" == rumpdisk ]]; then
         want=1
     elif [[ "$REUSE" == 1 ]]; then
@@ -365,36 +419,46 @@ select_grub_entry() {
         return 0
     fi
     echo "hurd_vm: selecting grub entry $want ($MODE) on the overlay..."
-    rmnt="$(mktemp -d)"
-    part_file="$(bash "$SCRIPT_DIR/scripts/mount_image.sh" --raw "$TMPIMG" "$rmnt")"
+    # The new grub.cfg content depends on the file currently in the
+    # image (only the default entry number changes), so read it first
+    # (with the same mount+read retries debugfs_edit_file applies to
+    # the write), then let debugfs_edit_file write and verify it.
     tmpf="$(mktemp)"
-    if ! debugfs -R "dump /boot/grub/grub.cfg $tmpf" "$part_file" >/dev/null 2>&1 \
-        || [[ ! -s "$tmpf" ]]; then
+    local attempt grub_read_ok=0
+    for attempt in 1 2 3; do
+        if ! raw_mount_overlay; then
+            echo "hurd_vm: raw mount failed reading grub.cfg (attempt $attempt)" >&2
+            sleep 2
+            continue
+        fi
+        part_file="$RAW_PART_FILE"
+        if debugfs -R "dump /boot/grub/grub.cfg $tmpf" "$part_file" >/dev/null 2>&1 \
+            && [[ -s "$tmpf" ]]; then
+            grub_read_ok=1
+            break
+        fi
+        echo "hurd_vm: cannot read /boot/grub/grub.cfg from the overlay (attempt $attempt)" >&2
+        raw_unmount_overlay
+        sleep 2
+    done
+    if [[ "$grub_read_ok" != "1" ]]; then
         echo "hurd_vm: cannot read /boot/grub/grub.cfg from the overlay" >&2
-        bash "$SCRIPT_DIR/scripts/unmount_image.sh" "$rmnt"
-        rmdir "$rmnt" 2>/dev/null || true
+        rm -f "$tmpf"
         exit 1
     fi
-    sed -i -e "s/^\([[:space:]]*\)set default=\"[0-9]\+\"$/\1set default=\"$want\"/" "$tmpf"
-    dbgfs="$(mktemp)"
-    cat > "$dbgfs" <<DEBUGFS
-rm /boot/grub/grub.cfg
-cd /boot/grub
-write $tmpf grub.cfg
-sif grub.cfg mode 0100644
-quit
-DEBUGFS
-    debugfs -w -f "$dbgfs" "$part_file" >/dev/null 2>&1 || true
-    rm -f "$tmpf" "$dbgfs"
-    if ! debugfs -R "cat /boot/grub/grub.cfg" "$part_file" 2>/dev/null \
-        | grep -q "^[[:space:]]*set default=\"$want\"$"; then
+    raw_unmount_overlay
+    if ! grep -q '^[[:space:]]*set default="[0-9][0-9]*"$' "$tmpf"; then
+        echo "hurd_vm: no set default line found in grub.cfg" >&2
+        rm -f "$tmpf"
+        exit 1
+    fi
+    sed -i -e 's/^\([[:space:]]*\)set default="[0-9]\+"$/\1set default="'"$want"'"/' "$tmpf"
+    if ! debugfs_edit_file /boot/grub/grub.cfg "$tmpf" 0100644; then
         echo "hurd_vm: grub entry selection failed" >&2
-        bash "$SCRIPT_DIR/scripts/unmount_image.sh" "$rmnt"
-        rmdir "$rmnt" 2>/dev/null || true
+        rm -f "$tmpf"
         exit 1
     fi
-    bash "$SCRIPT_DIR/scripts/unmount_image.sh" "$rmnt"
-    rmdir "$rmnt" 2>/dev/null || true
+    rm -f "$tmpf"
 }
 
 select_grub_entry
