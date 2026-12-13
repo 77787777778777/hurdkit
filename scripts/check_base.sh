@@ -30,25 +30,24 @@ ROOT_PASSWORD="${2:-${ROOT_PASSWORD:-hurdkit}}"
 ROOT_PARTITION=2
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/nbd_image.sh
+source "$SCRIPT_DIR/nbd_image.sh"
 
 if [[ ! -f "$BASE_IMG" ]]; then
     echo "Base image not found: $BASE_IMG" >&2
     exit 1
 fi
 
-for tool in qemu-img; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "$tool is required to verify a base image" >&2
-        exit 1
-    fi
-done
+if ! nbd_require_tools qemu-img; then
+    echo "required to verify a base image" >&2
+    exit 1
+fi
 
 # The image format is needed for qemu-nbd; the file name gives no hint.
 # The format is parsed from the plain output instead of the JSON output,
 # so that the script does not need jq. The qemu-img info call proves the
 # image is readable; it does not modify it.
-IMAGE_FORMAT="$(qemu-img info "$BASE_IMG" | sed -n 's/^file format: \(.*\)$/\1/p')"
-if [[ -z "$IMAGE_FORMAT" ]]; then
+if ! IMAGE_FORMAT="$(nbd_image_format "$BASE_IMG")"; then
     echo "Could not determine the format of $BASE_IMG" >&2
     exit 1
 fi
@@ -58,12 +57,10 @@ if [[ "$IMAGE_FORMAT" == "raw" ]]; then
     exec bash "$SCRIPT_DIR/prepare_base.sh" --check "$BASE_IMG" "$ROOT_PASSWORD"
 fi
 
-for tool in qemu-nbd nbdfuse; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "$tool is required to verify a $IMAGE_FORMAT base image without copying it" >&2
-        exit 1
-    fi
-done
+if ! nbd_require_tools qemu-nbd nbdfuse; then
+    echo "required to verify a $IMAGE_FORMAT base image without copying it" >&2
+    exit 1
+fi
 
 TMP_DIR="$(mktemp -d)"
 MNT_DIR="$TMP_DIR/mnt"
@@ -71,37 +68,14 @@ SOCKET="$TMP_DIR/nbd.sock"
 QEMU_NBD_PID=""
 NBDFUSE_PID=""
 
-# Stop a helper daemon without letting cleanup hang forever: SIGTERM
-# first, then SIGKILL when the daemon ignores it (qemu-nbd can sit in a
-# shutdown path as long as a client connection is still open).
-stop_daemon() {
-    local pid="$1"
-
-    [[ -n "$pid" ]] || return 0
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 10); do
-        kill -0 "$pid" 2>/dev/null || return 0
-        sleep 0.1
-    done
-    kill -9 "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-}
-
-# The FUSE daemon has to be stopped before its mount point can be
-# removed. nbdfuse mounts a file, so the mount point is the file, not
-# its directory. A lazy unmount is the fallback when the file is still
-# open.
+# Teardown via the shared library (graceful daemon shutdown,
+# parent-aware FUSE unmount for nbdfuse 1.x).
 cleanup() {
     if [[ -n "$NBDFUSE_PID" ]]; then
-        fusermount3 -u "$MNT_DIR/disk.raw" 2>/dev/null \
-            || fusermount -u "$MNT_DIR/disk.raw" 2>/dev/null \
-            || fusermount3 -uz "$MNT_DIR/disk.raw" 2>/dev/null \
-            || fusermount -uz "$MNT_DIR/disk.raw" 2>/dev/null \
-            || true
-        stop_daemon "$NBDFUSE_PID"
+        nbd_unmount_file "$MNT_DIR/disk.raw"
+        nbd_stop_daemon "$NBDFUSE_PID"
     fi
-
-    stop_daemon "$QEMU_NBD_PID"
+    nbd_stop_daemon "$QEMU_NBD_PID"
     rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
@@ -109,37 +83,11 @@ trap cleanup EXIT
 mkdir -p "$MNT_DIR"
 DISK_FILE="$MNT_DIR/disk.raw"
 
-# Serve the image read-only on a Unix socket. --read-only makes QEMU
-# open it without a write lock and refuse writes at the NBD layer, so a
-# shared base cannot be modified through this check even by accident.
-qemu-nbd -k "$SOCKET" -r -f "$IMAGE_FORMAT" "$BASE_IMG" > "$TMP_DIR/qemu-nbd.log" 2>&1 &
-QEMU_NBD_PID=$!
-
-for _ in $(seq 1 50); do
-    [[ -S "$SOCKET" ]] && break
-    sleep 0.2
-done
-
-if [[ ! -S "$SOCKET" ]]; then
-    echo "qemu-nbd did not create its socket" >&2
-    cat "$TMP_DIR/qemu-nbd.log" >&2
+if ! nbd_start "$BASE_IMG" "$IMAGE_FORMAT" "$SOCKET" "$DISK_FILE" "$TMP_DIR" readonly; then
     exit 1
 fi
-
-# Expose the served image as a file.
-nbdfuse "$DISK_FILE" --unix "$SOCKET" > "$TMP_DIR/nbdfuse.log" 2>&1 &
-NBDFUSE_PID=$!
-
-for _ in $(seq 1 50); do
-    [[ -f "$DISK_FILE" ]] && break
-    sleep 0.2
-done
-
-if [[ ! -f "$DISK_FILE" ]]; then
-    echo "nbdfuse did not create its file" >&2
-    cat "$TMP_DIR/nbdfuse.log" >&2
-    exit 1
-fi
+QEMU_NBD_PID="$NBD_QEMU_NBD_PID"
+NBDFUSE_PID="$NBD_NBDFUSE_PID"
 
 # The verification reads the root partition through the exposed raw
 # file; prepare_base.sh --check itself scripts/partition.sh-based and

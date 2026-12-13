@@ -54,6 +54,8 @@ PART_NUM="${2:-2}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/partition.sh
 source "$SCRIPT_DIR/partition.sh"
+# shellcheck source=scripts/nbd_image.sh
+source "$SCRIPT_DIR/nbd_image.sh"
 
 if [[ ! -f "$IMG" ]]; then
     echo "Image not found: $IMG" >&2
@@ -62,26 +64,21 @@ fi
 
 if [[ "${ALL_DISK:-0}" == "1" ]]; then
     # The whole disk is one filesystem (no partition table to walk).
-    for tool in e2fsck qemu-img; do
-        if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "$tool is required to check the filesystem" >&2
-            exit 1
-        fi
-    done
+    if ! nbd_require_tools e2fsck qemu-img; then
+        echo "required to check the filesystem" >&2
+        exit 1
+    fi
 else
-    for tool in e2fsck qemu-img partx; do
-        if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "$tool is required to check the filesystem" >&2
-            exit 1
-        fi
-    done
+    if ! nbd_require_tools e2fsck qemu-img partx; then
+        echo "required to check the filesystem" >&2
+        exit 1
+    fi
 fi
 
 # The image format is needed for qemu-nbd; the file name gives no hint.
 # The format is parsed from the plain output instead of the JSON output,
 # so that the script does not need jq.
-IMAGE_FORMAT="$(qemu-img info "$IMG" | sed -n 's/^file format: \(.*\)$/\1/p')"
-if [[ -z "$IMAGE_FORMAT" ]]; then
+if ! IMAGE_FORMAT="$(nbd_image_format "$IMG")"; then
     echo "Could not determine the format of $IMG" >&2
     exit 1
 fi
@@ -95,36 +92,16 @@ NBDFUSE_PID=""
 # raw image, the file that nbdfuse exposes otherwise.
 DISK_FILE=""
 
-# Stop a helper daemon without letting cleanup hang forever: SIGTERM first,
-# then SIGKILL when the daemon ignores it (qemu-nbd can sit in a shutdown
-# path as long as a client connection is still open).
-stop_daemon() {
-    local pid="$1"
-
-    [[ -n "$pid" ]] || return 0
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 10); do
-        kill -0 "$pid" 2>/dev/null || return 0
-        sleep 0.1
-    done
-    kill -9 "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-}
-
-# The FUSE daemon has to be stopped before its mount point can be removed.
-# nbdfuse mounts a file, so the mount point is the file, not its directory.
-# A lazy unmount is the fallback when the file is still open.
+# Teardown via the shared library: unmount the nbdfuse view first
+# (the FUSE daemon has to stop before its mount point can be removed;
+# it mounts a file, registered at the parent on nbdfuse 1.x), then stop
+# the daemons with graceful-shutdown grace.
 cleanup() {
     if [[ -n "$NBDFUSE_PID" ]]; then
-        fusermount3 -u "$MNT_DIR/disk.raw" 2>/dev/null \
-            || fusermount -u "$MNT_DIR/disk.raw" 2>/dev/null \
-            || fusermount3 -uz "$MNT_DIR/disk.raw" 2>/dev/null \
-            || fusermount -uz "$MNT_DIR/disk.raw" 2>/dev/null \
-            || true
-        stop_daemon "$NBDFUSE_PID"
+        nbd_unmount_file "$MNT_DIR/disk.raw"
+        nbd_stop_daemon "$NBDFUSE_PID"
     fi
-
-    stop_daemon "$QEMU_NBD_PID"
+    nbd_stop_daemon "$QEMU_NBD_PID"
     rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
@@ -133,45 +110,20 @@ if [[ "$IMAGE_FORMAT" == "raw" ]]; then
     # A raw image is the disk content already.
     DISK_FILE="$IMG"
 else
-    for tool in qemu-nbd nbdfuse; do
-        if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "$tool is required to check a $IMAGE_FORMAT image" >&2
-            exit 1
-        fi
-    done
+    if ! nbd_require_tools qemu-nbd nbdfuse; then
+        echo "required to check a $IMAGE_FORMAT image" >&2
+        exit 1
+    fi
 
     mkdir -p "$MNT_DIR"
     DISK_FILE="$MNT_DIR/disk.raw"
 
-    # Serve the image on a Unix socket.
-    qemu-nbd -k "$SOCKET" -f "$IMAGE_FORMAT" "$IMG" > "$TMP_DIR/qemu-nbd.log" 2>&1 &
-    QEMU_NBD_PID=$!
-
-    for _ in $(seq 1 50); do
-        [[ -S "$SOCKET" ]] && break
-        sleep 0.2
-    done
-
-    if [[ ! -S "$SOCKET" ]]; then
-        echo "qemu-nbd did not create its socket" >&2
-        cat "$TMP_DIR/qemu-nbd.log" >&2
+    if ! nbd_start "$IMG" "$IMAGE_FORMAT" "$SOCKET" "$DISK_FILE" "$TMP_DIR"; then
         exit 1
     fi
+    QEMU_NBD_PID="$NBD_QEMU_NBD_PID"
+    NBDFUSE_PID="$NBD_NBDFUSE_PID"
 
-    # Expose the served image as a file.
-    nbdfuse "$DISK_FILE" --unix "$SOCKET" > "$TMP_DIR/nbdfuse.log" 2>&1 &
-    NBDFUSE_PID=$!
-
-    for _ in $(seq 1 50); do
-        [[ -f "$DISK_FILE" ]] && break
-        sleep 0.2
-    done
-
-    if [[ ! -f "$DISK_FILE" ]]; then
-        echo "nbdfuse did not create its file" >&2
-        cat "$TMP_DIR/nbdfuse.log" >&2
-        exit 1
-    fi
 fi
 
 # The name under which e2fsck opens the partition inside the disk file:

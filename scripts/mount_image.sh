@@ -36,6 +36,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/partition.sh
 source "$SCRIPT_DIR/partition.sh"
+# shellcheck source=scripts/nbd_image.sh
+source "$SCRIPT_DIR/nbd_image.sh"
 
 RAW_MODE=0
 if [[ "${1:-}" == "--raw" ]]; then
@@ -52,19 +54,15 @@ if [[ ! -f "$IMG" ]]; then
     exit 1
 fi
 
-for tool in qemu-img qemu-nbd nbdfuse partx; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "$tool is required to mount the image" >&2
+if ! nbd_require_tools qemu-img qemu-nbd nbdfuse partx; then
+    echo "required to mount the image" >&2
+    exit 1
+fi
+if (( ! RAW_MODE )); then
+    if ! nbd_require_tools fuse2fs fusermount; then
+        echo "required to mount the image" >&2
         exit 1
     fi
-done
-if (( ! RAW_MODE )); then
-    for tool in fuse2fs fusermount; do
-        if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "$tool is required to mount the image" >&2
-            exit 1
-        fi
-    done
 fi
 
 mkdir -p "$MNTPATH"
@@ -101,15 +99,14 @@ cleanup() {
         return
     fi
     if [[ -n "$FUSE2FS_PID" ]] && kill -0 "$FUSE2FS_PID" 2>/dev/null; then
-        kill "$FUSE2FS_PID" 2>/dev/null || true
+        nbd_stop_daemon "$FUSE2FS_PID"
         fusermount -u "$MNTPATH" 2>/dev/null || true
     fi
-    if [[ -n "$NBDFUSE_PID" ]] && kill -0 "$NBDFUSE_PID" 2>/dev/null; then
-        kill "$NBDFUSE_PID" 2>/dev/null || true
+    if [[ -n "$NBDFUSE_PID" ]]; then
+        nbd_unmount_file "$RAW_FILE"
+        nbd_stop_daemon "$NBDFUSE_PID"
     fi
-    if [[ -n "$QEMU_NBD_PID" ]] && kill -0 "$QEMU_NBD_PID" 2>/dev/null; then
-        kill "$QEMU_NBD_PID" 2>/dev/null || true
-    fi
+    nbd_stop_daemon "$QEMU_NBD_PID"
     # nbdfuse leaves RUN_DIR mode 000; restore write permission before removing.
     for dir in "$RUN_DIR" "$LOG_DIR"; do
         if [[ -n "$dir" ]] && [[ -d "$dir" ]]; then
@@ -120,38 +117,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-IMAGE_FORMAT="$(qemu-img info "$IMG" | sed -n 's/^file format: \(.*\)$/\1/p')"
-if [[ -z "$IMAGE_FORMAT" ]]; then
+if ! IMAGE_FORMAT="$(nbd_image_format "$IMG")"; then
     echo "Could not determine the format of $IMG" >&2
     exit 1
 fi
 
-# Serve the image on a Unix socket. -k takes an exclusive lock so the image
-# is not used elsewhere while mounted.
-qemu-nbd -k "$SOCKET" -f "$IMAGE_FORMAT" "$IMG" > "$LOG_DIR/qemu-nbd.log" 2>&1 &
-QEMU_NBD_PID=$!
-for _ in $(seq 1 50); do
-    [[ -S "$SOCKET" ]] && break
-    sleep 0.2
-done
-if [[ ! -S "$SOCKET" ]]; then
-    echo "qemu-nbd did not create its socket" >&2
-    cat "$LOG_DIR/qemu-nbd.log" >&2
+# Serve the image and expose it as a plain raw file (no root needed).
+if ! nbd_start "$IMG" "$IMAGE_FORMAT" "$SOCKET" "$RAW_FILE" "$LOG_DIR"; then
     exit 1
 fi
-
-# Expose the served disk as a plain raw file (userspace NBD over FUSE, no root).
-nbdfuse "$RAW_FILE" --unix "$SOCKET" > "$LOG_DIR/nbdfuse.log" 2>&1 &
-NBDFUSE_PID=$!
-for _ in $(seq 1 50); do
-    [[ -f "$RAW_FILE" ]] && break
-    sleep 0.2
-done
-if [[ ! -f "$RAW_FILE" ]]; then
-    echo "nbdfuse did not create its file" >&2
-    cat "$LOG_DIR/nbdfuse.log" >&2
-    exit 1
-fi
+QEMU_NBD_PID="$NBD_QEMU_NBD_PID"
+NBDFUSE_PID="$NBD_NBDFUSE_PID"
 
 # Byte offset of the partition inside the raw disk file.
 OFFSET="$(partition_offset "$RAW_FILE" "$PARTITION")"

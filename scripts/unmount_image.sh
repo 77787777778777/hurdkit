@@ -14,6 +14,10 @@
 #
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/nbd_image.sh
+source "$SCRIPT_DIR/nbd_image.sh"
+
 MNTPATH="${1:?Usage: $0 <mntpath>}"
 MNTPATH="$(cd "$MNTPATH" && pwd)"
 
@@ -62,27 +66,13 @@ if [[ -n "$RAW_DISK" ]]; then
     sync -d "$RAW_DISK" 2>/dev/null || sync --data "$RAW_DISK" 2>/dev/null || sync "$RAW_DISK"
 fi
 
-# Stop a helper daemon without losing its last writes: SIGTERM first, then
-# SIGKILL only when the daemon ignores it (qemu-nbd flushes on graceful
-# shutdown; an unconditional SIGKILL discards its cache).
-stop_daemon() {
-    local pid="$1"
-
-    [[ -n "$pid" ]] || return 0
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 30); do
-        kill -0 "$pid" 2>/dev/null || return 0
-        sleep 0.1
-    done
-    kill -9 "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-}
-
+# Stop the daemons in reverse order via the shared library
+# (graceful SIGTERM first so qemu-nbd flushes; SIGKILL only when ignored).
 # Stop the daemons in reverse order. FUSE2FS_PID is best effort: fuse2fs
 # daemonizes, so the PID recorded by mount_image.sh may be its short-lived
 # parent (the --raw/debugfs path avoids fuse2fs entirely for this reason).
 for pid_var in FUSE2FS_PID NBDFUSE_PID QEMU_NBD_PID; do
-    stop_daemon "${!pid_var:-}"
+    nbd_stop_daemon "${!pid_var:-}"
 done
 
 # 3. Remove the working and log directories. nbdfuse leaves RUN_DIR mode 000,
