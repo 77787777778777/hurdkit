@@ -742,7 +742,7 @@ $(VIRTIO_NET_CLIENT_BIN):
 # variable it would override the Makeconf's "CFLAGS += ... $($*-CFLAGS)" in
 # the recursive builds, and the per-target flags (e.g. pflocal's
 # fsServer-CFLAGS) would be lost.
-$(BUILD)/hurd-servers/.stamp: $(HURD_SOURCES) toolchain/Makefile
+$(BUILD)/hurd-servers/.stamp: $(HURD_SOURCES) toolchain/Makefile toolchain/pins.mk toolchain/prefix_skew.py
 	CFLAGS="$(CFLAGS)" $(MAKE) -C toolchain hurd-servers HURD_SERVERS_SUBDIRS="$(HURD_SERVERS_SUBDIRS)" $(TOOLCHAIN_OVERLAY_ARG)
 	touch $@
 

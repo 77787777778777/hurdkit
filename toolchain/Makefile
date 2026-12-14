@@ -46,6 +46,7 @@ GCC_VER      := 15.3.0
 	hurd-libstore parted storeio hurd-servers \
 	virtio-9p virtio-balloon virtio-blk virtio-net 9pfs verify-vm \
 	clean tooldir 3p-pin glibc-rebuild overlay-headers \
+	prefix-audit prefix-repair \
 	virtio-clean
 
 # The verified 3p checkouts, pinned to exact SHAs (see
@@ -916,6 +917,7 @@ hurd-servers: hurd mig parted
 	    PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C ext2fs ext2fs.static \
 	        LDLIBS="-lpthread -lhurduser -lmachuser" -j$(NPROC) || exit 1;
 	@echo "=== gate: hurd-servers ==="
+	python3 $(REPO_ROOT)/toolchain/prefix_skew.py audit $(PREFIX)
 	file $(BUILD)/hurd-servers/ext2fs/ext2fs
 	file $(BUILD)/hurd-servers/ext2fs/ext2fs.static
 	$(PREFIX)/bin/x86_64-gnu-nm $(BUILD)/hurd-servers/ext2fs/ext2fs.static | \
@@ -1123,6 +1125,19 @@ verify-vm: 9pfs
 	    root@127.0.0.1 '/tmp/9pfs --version'
 	ssh -p $(SSH_PORT) -i $(REPO_ROOT)/img/keys/root_p384 -o StrictHostKeyChecking=accept-new \
 	    root@127.0.0.1 '/tmp/9pfs --help; echo EXIT=$$?'
+
+# Prefix age-skew audit/repair (see toolchain/prefix_skew.py). The
+# Hurd-lib stages skip on artifact existence alone, so a glibc pin
+# bump strands libs linked against the old libc; audit lists DSOs
+# whose needed GLIBC_* exceeds the prefix libc's defined ceiling,
+# repair salvages them (with their .a siblings) and rebuilds the
+# owning stages so their gates fire again. Clean prefix: no-op.
+prefix-audit:
+	python3 $(REPO_ROOT)/toolchain/prefix_skew.py audit $(PREFIX)
+
+prefix-repair:
+	python3 $(REPO_ROOT)/toolchain/prefix_skew.py repair $(PREFIX)
+	$(MAKE) hurd libtrivfs libirqhelp libmachdev libpciaccess hurd-libstore libuuid parted gpg-error gcrypt
 
 clean:
 	rm -rf $(BUILD)/*
