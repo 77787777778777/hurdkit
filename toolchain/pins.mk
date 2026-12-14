@@ -22,7 +22,7 @@
 # moves the build forward with it
 3P_PINS := \
 	mig:@hurdkit \
-	glibc:03628c2f85acaab6ef71c37c954fd0707685e0f0 \
+	glibc:d7be9df5ad9febb95e608e28dad3d89aa2049e33 \
 	gnumach:@hurdkit \
 	hurd:@hurdkit \
 	parted:35909e6ae55fdfbde03c449a0ca170dda6bbbd3b \

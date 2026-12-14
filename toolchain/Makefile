@@ -1063,8 +1063,8 @@ virtio-blk: hurd libpciaccess libirqhelp
 # here, so we check explicitly instead of declaring a make dependency.
 virtio-blk-static: libmachdev libpciaccess
 	$(MAKE) -C $(VIRTIO_DIR) clean
-	$(MAKE) -C $(VIRTIO_DIR) virtio-blk $(VIRTIO_MAKEFLAGS)
-	$(MAKE) -C $(VIRTIO_DIR) virtio-blk-machdev.o $(VIRTIO_MAKEFLAGS)
+	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
+	$(MAKE) -C $(VIRTIO_DIR) legacy/virtio-blk-machdev.o $(VIRTIO_MAKEFLAGS)
 	@missing=; \
 	for lib in shouldbeinlibc ihash ports iohelp fshelp trivfs machdev pciaccess hurduser machuser irqhelp; do \
 	    if [ ! -f "$(PREFIX)/lib/lib$${lib}.a" ]; then \
@@ -1084,6 +1084,7 @@ virtio-blk-static: libmachdev libpciaccess
 	    $(VIRTIO_DIR)/legacy/virtio-blk-machdev.o \
 	    $(VIRTIO_DIR)/legacy/virtio-pool.o \
 	    $(VIRTIO_DIR)/legacy/virtio-pci.o \
+	    $(VIRTIO_DIR)/legacy/virtio-pci-modern.o \
 	    $(VIRTIO_DIR)/legacy/virtio-queue.o \
 	    -o $(VIRTIO_DIR)/virtio-blk.static -pthread \
 	    -Wl,--start-group \
