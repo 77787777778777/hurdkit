@@ -193,16 +193,28 @@ def phase3(session):
     vh.record("phase3 chmod", status == 0 and out.strip() == "600", out.strip())
     session.run("touch /host/greeting.txt")
 
-    # symlinks: the unmodified 9pfs front end implements no symlink RPCs,
-    # so creation must be refused cleanly (EOPNOTSUPP) and the driver must
-    # keep serving afterwards.
+    # symlinks: 9pfs creates them with Tsymlink (via the Hurd
+    # mkfile/set-translator/link sequence), reads targets with
+    # Treadlink, and follows relative targets itself while
+    # absolute ones punt back to the client (FS_RETRY_MAGICAL).
     session.run("ln -s greeting.txt /host/link")
     status, out = session.run("readlink /host/link")
-    vh.record("phase3 symlink refused by front end", status != 0, f"rc={status}")
+    vh.record("phase3 symlink create+readlink",
+              status == 0 and out.strip() == "greeting.txt", out.strip())
+    status, out = session.run("cat /host/link")
+    vh.record("phase3 symlink follow relative",
+              status == 0 and out.strip() == "hello", out.strip())
+    status, out = session.run("ln -s /host/greeting.txt /host/abslink && "
+                              "cat /host/abslink")
+    vh.record("phase3 symlink follow absolute",
+              status == 0 and out.strip() == "hello", out.strip())
+    status, out = session.run("stat -f -c %T /host")
+    vh.record("phase3 statfs/df on mount", status == 0 and out.strip() != "",
+              out.strip())
     status, _ = session.run("echo after-symlink > /host/ok")
-    vh.record("phase3 translator alive after refused symlink", status == 0,
+    vh.record("phase3 translator alive after symlink", status == 0,
               f"rc={status}")
-    session.run("rm -f /host/ok")
+    session.run("rm -f /host/ok /host/abslink")
     session.run("mv /host/link /host/link2")
     session.run("rm /host/link2")
     session.run("mkdir /host/dir && rmdir /host/dir")
