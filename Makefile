@@ -209,6 +209,7 @@ SHA256SUM     ?= sha256sum
 .PHONY: virtio-bench-image virtio-bench-vnet-image virtio-bench hurd-vm-image
 .PHONY: run-smp-tests run-up-tests smp-image up-image
 .PHONY: virtio-clean gnumach-clean
+.PHONY: release-image
 
 # The default builds the whole image pipeline, with every intermediate
 # exposed as its own qcow2 (see the stage rules below).
@@ -932,6 +933,22 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
 		STAGE_INPUT="$(abspath $(TEST_IMG))" \
 		CUSTOM_OVERLAY="$(abspath $(HURD_OVERLAY_DIR))"
 	bash scripts/fsck_qcow2.sh --check "$@"
+
+# Master a distributable release image from the VM image (hurd.vm.qcow2
+# by default, or RELEASE_IMG): convert it to raw, scrub SSH host keys,
+# authorized_keys and machine ids from the copy (the source image is
+# never modified), zerofree every ext partition and xz-compress the
+# result. The released image regenerates its SSH host keys on first
+# boot (patched into /etc/init.d/ssh). Override the output with
+# RELEASE_OUT, e.g.:
+#   make release-image RELEASE_OUT=img/hurdkit-release-1.0.img.xz
+# RELEASE_IMG is used as-is, not rebuilt: build it first with
+# "make hurd-vm-image" (or any provisioned image) when needed.
+RELEASE_IMG ?= $(HURD_VM_IMG)
+RELEASE_OUT ?= $(IMG_DIR)/hurdkit-release.img.xz
+release-image: scripts/release_image.sh scripts/partition.sh
+	@$(MKDIR_P) $(IMG_DIR)
+	@$(LOCK) $(LOCK_FILE) bash scripts/release_image.sh $(abspath $(RELEASE_IMG)) $(abspath $(RELEASE_OUT)) $(VERSION)
 
 # Build the SMP kernel image (-smp 2): gnumach with GNUMACH_NCPUS=2 staged
 # into hurd.kernel.smp.qcow2 on top of the packages image.  Run this before

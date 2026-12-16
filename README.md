@@ -50,9 +50,44 @@ The 3p source checkouts (`mig`, `gnumach`, `glibc`, `hurd`, `9pfs`, `libpciacces
 | `make run` | Boot from an overlay of the raw base; log in with the root password |
 | `make ssh` / `make ssh-peon` | SSH into the running VM (port 2222) |
 | `make toolchain` | Build the x86_64-gnu cross toolchain |
+| `make release-image` | Master a distributable release from `img/hurd.vm.qcow2`: convert to raw, scrub SSH host keys/authorized_keys/machine ids, zerofree every ext partition, xz-compress to `img/hurdkit-release.img.xz` (+ `.sha256`). The released image generates fresh SSH host keys on first boot. Override with `RELEASE_IMG=` / `RELEASE_OUT=` |
 | `make toolchain-docker` | Same via Docker |
 | `make fetch-3p` | Clone missing 3p source checkouts |
 | `make clean` / `make distclean` | Remove temporaries / all generated files |
+
+### Release image
+
+```sh
+make hurd-vm-image              # the image to master from (img/hurd.vm.qcow2)
+make release-image              # -> img/hurdkit-release.img.xz (+ .sha256)
+RELEASE_IMG=img/hurd.packages.qcow2 make release-image
+```
+
+`make release-image` flattens the VM image chain to raw with
+`qemu-img convert` (the source image is only ever read), scrubs the SSH
+host keys, every provisioned account's `authorized_keys`, the dbus
+machine id and the build session's dotfiles from the copy with
+`debugfs`, zeroes the free blocks of every ext partition with
+`zerofree` (so deleted key material does not survive in slack space
+and the image compresses well), xz-compresses the result and writes
+a SHA-256 sidecar. The
+released image keeps its accounts, root password and serial-console
+GRUB setup; without host keys sshd would refuse to start, so the
+released image's `/etc/init.d/ssh` is patched to run `ssh-keygen -A`
+when no host key exists, before its config check — every copy
+generates its own host keys on first boot. Both shipped accounts
+(`root` and `peon`) use the published root password `hurdkit` (see
+`ROOT_PASSWORD`), and `peon` has passwordless sudo (`NOPASSWD: ALL`
+via the `sudo` group); password SSH login for root is enabled and
+the virtio-net interface uses DHCP by default. That is fine for a
+local VM, but change both passwords on first boot and do not expose
+the image directly to an untrusted network. To use the release:
+
+```sh
+xz -dc img/hurdkit-release.img.xz > hurd.img
+qemu-img convert -f raw -O qcow2 hurd.img hurd.qcow2   # or boot the .img directly
+(cd img && sha256sum -c hurdkit-release.img.xz.sha256)  # verify before decompressing
+```
 
 ## The image pipeline
 
