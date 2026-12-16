@@ -71,9 +71,13 @@ Semantics that matter:
 
 - Leave `OVERLAY_INCLUDE` unset for the historical prefix-only build. The
   top-level Makefile forwards a set value to toolchain sub-makes.
-- Covered consumers: `hurd-servers`, `9pfs`, and the virtio drivers
+- Covered consumers: `hurd-servers`, `9pfs`, and all virtio drivers
   (`virtio-9p`, `virtio-balloon`, `virtio-blk`, `virtio-blk-static`,
   `virtio-net`). For virtio, `HURD_INCLUDE` selects the MIG include dir;
+  opt-in `VIRTIO_MSIX=1` builds use the shadow prefix and a private
+  `$(BUILD)/virtio-msix` tree (see `toolchain/README.md`). Virtio
+  targets are lockfile-serialized; run them sequentially. `overlay-headers`
+  warns if overlay `device.defs`/`irqhelp.h` drift from the shadow copies.
   `HURD_PREFIX` must remain the install prefix.
 - `hurd-servers` uses `-isystem` for the overlay. Do not “simplify” it to
   `-I`: identical parted headers are diagnosed as user headers under `-I`

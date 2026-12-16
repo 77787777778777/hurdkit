@@ -20,6 +20,13 @@ PREFIX    ?= $(HOME)/opt/x86_64-gnu
 # would redo the gcc/glibc stages for every checkout.
 BUILD     ?= $(REPO_ROOT)/build
 SRC       ?= $(REPO_ROOT)/build/src
+# Per-checkout shadow prefix for the MSI-sensitive artifacts (see the
+# isolation note at the libpciaccess target): gnumach device headers,
+# libpciaccess, and libirqhelp install here instead of the shared
+# PREFIX, so one checkout's MSI work cannot contaminate another's
+# headers or libraries.  The slow stages (binutils/gcc/glibc/mig) and
+# libmachuser (generated MIG stubs, additive weak symbols) stay shared.
+MSI_PREFIX ?= $(BUILD)/msi-prefix
 NPROC     := $(shell nproc)
 BACKEND   ?= hostlocal
 # Build the kernel from a separate worktree when GNUMACH_DIR is overridden.
@@ -38,6 +45,14 @@ CFLAGS ?= -O2 -g -Wall
 
 SSH_PORT ?= 2222
 
+# Dynamic-symbol test for a library's exported symbol, used by the
+# skip checks and gates below: a header/existence-only skip misses
+# .c-only changes, and a stale prefix library wedges virtio drivers at
+# lazy PLT resolution instead of failing the link.
+lib_has_symbol = $(PREFIX)/bin/x86_64-gnu-nm -D $(1) 2>/dev/null | grep -qE ' [TW] $(2)$$'
+# Archive variant (no -D): symbol exported by any object in the .a.
+lib_has_archive_symbol = $(PREFIX)/bin/x86_64-gnu-nm $(1) 2>/dev/null | grep -qE ' T $(2)$$'
+
 BINUTILS_VER := 2.46.1
 GCC_VER      := 15.3.0
 
@@ -46,10 +61,12 @@ GCC_VER      := 15.3.0
 	mig hurd hurd-headers libpciaccess libtrivfs libmachdev libirqhelp libuuid \
 	gpg-error gcrypt \
 	hurd-libstore parted storeio hurd-servers \
-	virtio-9p virtio-balloon virtio-blk virtio-net 9pfs verify-vm \
+	virtio-9p virtio-balloon virtio-blk virtio-net virtio-msix-tree 9pfs verify-vm \
 	clean tooldir 3p-pin glibc-rebuild glibc-build glibc-configure glibc-clean overlay-headers \
 	prefix-audit prefix-repair \
 	virtio-clean
+
+FORCE:
 
 # The verified 3p checkouts, pinned to exact SHAs (see
 # stuff/crosscompile_plan.md, "3p source pins"). The shared 3p checkout is
@@ -175,6 +192,22 @@ gcc1: binutils
 	$(PREFIX)/bin/x86_64-gnu-gcc -c $(BUILD)/t.c -o $(BUILD)/t.o && file $(BUILD)/t.o
 	ls $(PREFIX)/lib/gcc/x86_64-gnu/*/libgcc.a
 
+# Install gnumach headers from a fresh copy of the pin into prefix $(1).
+# The PREFIX install and the independent MSI_PREFIX shadow copy below
+# run the same configure+install-data recipe; keep it in one place so a
+# configure-flag change cannot land in only one of them.  Shadow-only
+# means: consumers prepend $(MSI_PREFIX)/include, so this checkout's
+# device.defs (with its MSI routines) wins over the shared prefix copy.
+define install_gnumach_headers
+	rm -rf $(BUILD)/gnumach-src $(BUILD)/gnumach && \
+	cp -a $(REPO_ROOT)/3p/gnumach $(BUILD)/gnumach-src && \
+	cd $(BUILD)/gnumach-src && autoreconf -i && \
+	mkdir -p $(BUILD)/gnumach && cd $(BUILD)/gnumach && \
+	$(BUILD)/gnumach-src/configure --prefix=$(1) --host=x86_64-gnu && \
+	make install-data && \
+	rm -rf $(BUILD)/gnumach-src $(BUILD)/gnumach
+endef
+
 gnumach: gcc1
 	@if cmp -s $(REPO_ROOT)/3p/gnumach/include/device/device.defs \
 	            $(PREFIX)/include/device/device.defs 2>/dev/null \
@@ -183,13 +216,29 @@ gnumach: gcc1
 	    echo "(skipping: gnumach headers already installed)"; \
 	else \
 	    echo "gnumach: (re)installing headers (installed copies differ from 3p/gnumach)"; \
-	    rm -rf $(BUILD)/gnumach-src $(BUILD)/gnumach && \
-	    cp -a $(REPO_ROOT)/3p/gnumach $(BUILD)/gnumach-src && \
-	    cd $(BUILD)/gnumach-src && autoreconf -i && \
-	    mkdir -p $(BUILD)/gnumach && cd $(BUILD)/gnumach && \
-	    $(BUILD)/gnumach-src/configure --prefix=$(PREFIX) --host=x86_64-gnu && \
-	    make install-data && \
-	    rm -rf $(BUILD)/gnumach-src $(BUILD)/gnumach; \
+	    $(call install_gnumach_headers,$(PREFIX)) && \
+	    $(call install_gnumach_headers,$(MSI_PREFIX)); \
+	fi
+	# Shadow-prefix header copy, independent of the PREFIX skip above:
+	# keeps this checkout's device.defs (with its MSI routines) the
+	# source consumers prepend, instead of the shared prefix copy.
+	@if ! cmp -s $(REPO_ROOT)/3p/gnumach/include/device/device.defs \
+	            $(MSI_PREFIX)/include/device/device.defs 2>/dev/null; then \
+	    echo "gnumach: (re)installing shadow headers into $(MSI_PREFIX)"; \
+	    $(call install_gnumach_headers,$(MSI_PREFIX)); \
+	fi
+	# Generated MIG headers (device.h, device_request.h) are not part
+	# of install-data; generate them from the shadow defs so consumers
+	# prepending MSI_PREFIX see this checkout's device subsystem.
+	@if ! grep -q "device_intr_alloc_msi" $(MSI_PREFIX)/include/device/device.h 2>/dev/null; then \
+	    echo "gnumach: (re)generating shadow device MIG headers"; \
+	    mkdir -p $(MSI_PREFIX)/include/device && \
+	    PATH=$(PREFIX)/bin:$$PATH $(PREFIX)/bin/mig -header $(MSI_PREFIX)/include/device/device.h \
+	        -user /dev/null -server /dev/null \
+	        $(MSI_PREFIX)/include/device/device.defs && \
+	    PATH=$(PREFIX)/bin:$$PATH $(PREFIX)/bin/mig -header $(MSI_PREFIX)/include/device/device_request.h \
+	        -user /dev/null -server /dev/null \
+	        $(MSI_PREFIX)/include/device/device_request.defs; \
 	fi
 	@echo "=== gate: gnumach headers ==="
 	ls -l $(PREFIX)/include/mach/machine
@@ -441,12 +490,14 @@ libpciaccess:
 	@command -v ninja >/dev/null 2>&1 || { \
 	    echo "libpciaccess: ninja is required on the host"; exit 1; \
 	}
-	@if ls $(PREFIX)/lib/libpciaccess.so >/dev/null 2>&1 \
+	@if ls $(MSI_PREFIX)/lib/libpciaccess.so >/dev/null 2>&1 \
 	    && cmp -s $(REPO_ROOT)/3p/libpciaccess/include/pciaccess.h \
-	              $(PREFIX)/include/pciaccess.h 2>/dev/null; then \
+	              $(MSI_PREFIX)/include/pciaccess.h 2>/dev/null \
+	    && { [ "$(VIRTIO_MSIX)" != 1 ] \
+	         || $(call lib_has_symbol,$(MSI_PREFIX)/lib/libpciaccess.so,pci_device_get_msix_info); }; then \
 	    echo "(skipping: libpciaccess already installed)"; \
 	else \
-	    echo "libpciaccess: (re)building (installed header differs from 3p/libpciaccess)"; \
+	    echo "libpciaccess: (re)building (shadow header differs from 3p/libpciaccess$$( [ "$(VIRTIO_MSIX)" = 1 ] && echo ' or library lacks MSI-X getter' ))"; \
 	    test -f $(PREFIX)/include/hurd/pci.h || \
 	        cp -f $(REPO_ROOT)/3p/hurd/hurd/pci.h $(PREFIX)/include/hurd/; \
 	    rm -rf $(BUILD)/libpciaccess && mkdir -p $(BUILD)/libpciaccess/build && \
@@ -454,35 +505,40 @@ libpciaccess:
 	        > $(BUILD)/libpciaccess/cross.ini && \
 	    meson setup $(BUILD)/libpciaccess/build $(REPO_ROOT)/3p/libpciaccess \
 	        --cross-file $(BUILD)/libpciaccess/cross.ini \
-	        -Dzlib=disabled -Dprefix=$(PREFIX) -Dlibdir=lib && \
+	        -Dzlib=disabled -Dprefix=$(MSI_PREFIX) -Dlibdir=lib && \
 	    meson compile -C $(BUILD)/libpciaccess/build && \
 	    meson install -C $(BUILD)/libpciaccess/build && \
 	    rm -rf $(BUILD)/libpciaccess; \
 	fi
 	# Also install a static libpciaccess.a so virtio-blk can link fully static.
-	@if ! ls $(PREFIX)/lib/libpciaccess.a >/dev/null 2>&1 \
+	@if ! ls $(MSI_PREFIX)/lib/libpciaccess.a >/dev/null 2>&1 \
 	    || ! cmp -s $(REPO_ROOT)/3p/libpciaccess/include/pciaccess.h \
-	                $(PREFIX)/include/pciaccess.h 2>/dev/null; then \
+	                $(MSI_PREFIX)/include/pciaccess.h 2>/dev/null; then \
 	    rm -rf $(BUILD)/libpciaccess-static && \
 	    mkdir -p $(BUILD)/libpciaccess-static/build && \
 	    sed -e "s|@PREFIX@|$(PREFIX)|g" $(REPO_ROOT)/toolchain/cross-gnu.ini.in \
 	        > $(BUILD)/libpciaccess-static/cross.ini && \
 	    meson setup $(BUILD)/libpciaccess-static/build $(REPO_ROOT)/3p/libpciaccess \
 	        --cross-file $(BUILD)/libpciaccess-static/cross.ini \
-	        -Dzlib=disabled -Dprefix=$(PREFIX) -Dlibdir=lib \
+	        -Dzlib=disabled -Dprefix=$(MSI_PREFIX) -Dlibdir=lib \
 	        -Ddefault_library=static && \
 	    meson compile -C $(BUILD)/libpciaccess-static/build && \
+	    mkdir -p $(MSI_PREFIX)/lib && \
 	    cp $(BUILD)/libpciaccess-static/build/src/libpciaccess.a \
-	        $(PREFIX)/lib/libpciaccess.a && \
+	        $(MSI_PREFIX)/lib/libpciaccess.a && \
 	    rm -rf $(BUILD)/libpciaccess-static; \
 	fi
 	@echo "=== gate: libpciaccess ==="
-	ls $(PREFIX)/lib/libpciaccess.so $(PREFIX)/include/pciaccess.h \
-	    $(PREFIX)/lib/pkgconfig/pciaccess.pc >/dev/null
+	ls $(MSI_PREFIX)/lib/libpciaccess.so $(MSI_PREFIX)/include/pciaccess.h \
+	    $(MSI_PREFIX)/lib/pkgconfig/pciaccess.pc >/dev/null
 	@cmp -s $(REPO_ROOT)/3p/libpciaccess/include/pciaccess.h \
-	        $(PREFIX)/include/pciaccess.h || { \
-	    echo "gate: installed pciaccess.h differs from 3p/libpciaccess (concurrent checkout clobbered the shared prefix?)" >&2; exit 1; }
-	$(PREFIX)/bin/x86_64-gnu-readelf -d $(PREFIX)/lib/libpciaccess.so.0 \
+	        $(MSI_PREFIX)/include/pciaccess.h || { \
+	    echo "gate: shadow pciaccess.h differs from 3p/libpciaccess" >&2; exit 1; }
+	@if [ "$(VIRTIO_MSIX)" = 1 ]; then \
+	    $(call lib_has_symbol,$(MSI_PREFIX)/lib/libpciaccess.so,pci_device_get_msix_info) || { \
+	        echo "gate: shadow libpciaccess.so lacks pci_device_get_msix_info (.c-only change not rebuilt?)" >&2; exit 1; }; \
+	fi
+	$(PREFIX)/bin/x86_64-gnu-readelf -d $(MSI_PREFIX)/lib/libpciaccess.so.0 \
 	    | grep -E "NEEDED.*(machuser|hurduser)"
 
 libtrivfs: hurd mig
@@ -512,10 +568,20 @@ libtrivfs: hurd mig
 	@echo "=== gate: libtrivfs ==="
 	ls $(PREFIX)/lib/libtrivfs.so $(PREFIX)/include/hurd/trivfs.h >/dev/null
 
+# NOTE: libirqhelp's source calls device_intr_alloc_msi/release_msi
+# unconditionally, so it must compile against the shadow
+# $(MSI_PREFIX)/include/device/device.h (with MSI prototypes) in both
+# modes; mode only selects which gates/link path consume the result.
+# -isystem keeps in-tree headers winning over the shadow copy.
 libirqhelp: hurd mig
-	@if ls $(PREFIX)/lib/libirqhelp.so >/dev/null 2>&1; then \
+	@if ls $(MSI_PREFIX)/lib/libirqhelp.so >/dev/null 2>&1 \
+	    && { [ "$(VIRTIO_MSIX)" != 1 ] \
+	         || { grep -q "irqhelp_install_msix_handler" $(MSI_PREFIX)/include/hurd/irqhelp.h 2>/dev/null \
+	              && grep -q "device_intr_alloc_msi" $(MSI_PREFIX)/include/device/device.h 2>/dev/null \
+	              && $(call lib_has_symbol,$(MSI_PREFIX)/lib/libirqhelp.so,irqhelp_install_msix_handler); }; }; then \
 	    echo "(skipping: libirqhelp already installed)"; \
 	else \
+	    echo "libirqhelp: (re)building$$( [ "$(VIRTIO_MSIX)" = 1 ] && echo ' (installed library/header lacks the MSI-X helper or device RPCs)' )"; \
 	    rm -rf $(BUILD)/hurd-src $(BUILD)/hurd && \
 	    cp -a $(REPO_ROOT)/3p/hurd $(BUILD)/hurd-src && \
 	    cd $(BUILD)/hurd-src && \
@@ -524,16 +590,28 @@ libirqhelp: hurd mig
 	    export PATH=$(PREFIX)/bin:$$PATH && \
 	    mkdir -p $(BUILD)/hurd && cd $(BUILD)/hurd && \
 	    CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
-	    CPPFLAGS="" LDFLAGS="-L$(PREFIX)/lib" \
+	    CPPFLAGS="-isystem $(MSI_PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" \
 	    $(BUILD)/hurd-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
 	        --without-parted --without-libtirpc --without-libdaemon \
 	        --without-rump --without-acpica --without-libcrypt --disable-profile && \
 	    make -C libirqhelp && \
-	    make -C libirqhelp install; \
+	    make -C libirqhelp install prefix=$(MSI_PREFIX); \
 	fi
 	@echo "=== gate: libirqhelp ==="
-	ls $(PREFIX)/lib/libirqhelp.so $(PREFIX)/include/hurd/irqhelp.h >/dev/null
+	ls $(MSI_PREFIX)/lib/libirqhelp.so $(MSI_PREFIX)/include/hurd/irqhelp.h >/dev/null
+	@if [ "$(VIRTIO_MSIX)" = 1 ]; then \
+	    grep -q "irqhelp_install_msix_handler" $(MSI_PREFIX)/include/hurd/irqhelp.h || { \
+	        echo "gate: shadow hurd/irqhelp.h lacks irqhelp_install_msix_handler" >&2; exit 1; }; \
+	    grep -q "device_intr_alloc_msi" $(MSI_PREFIX)/include/device/device.h || { \
+	        echo "gate: shadow device/device.h lacks device_intr_alloc_msi (gnumach shadow headers stale?)" >&2; exit 1; }; \
+	    $(call lib_has_symbol,$(MSI_PREFIX)/lib/libirqhelp.so,irqhelp_install_msix_handler) || { \
+	        echo "gate: shadow libirqhelp.so lacks irqhelp_install_msix_handler (.c-only change not rebuilt?)" >&2; exit 1; }; \
+	fi
+	# NOTE: no gate on the shared libmachuser.so here.  It is built from the
+	# shared prefix device.defs (no MSI routines), so asserting
+	# device_intr_alloc_msi in it can never pass; MSI-X drivers link the
+	# shadow device headers via CPATH instead (see VIRTIO_COMMON_FLAGS).
 
 # libmachdev is the Mach device emulation library behind the bootstrap
 # servers (rumpdisk, pci-arbiter, acpi) and now virtio-blk.static: it
@@ -545,9 +623,12 @@ libirqhelp: hurd mig
 # the libtrivfs recipe: configure the 3p/hurd copy out-of-tree, build
 # the dependency libs, then build and install libmachdev.
 libmachdev: hurd libtrivfs
-	@if ls $(PREFIX)/lib/libmachdev.a >/dev/null 2>&1; then \
+	@if ls $(PREFIX)/lib/libmachdev.a >/dev/null 2>&1 \
+	    && { [ "$(VIRTIO_MSIX)" != 1 ] \
+	         || $(call lib_has_archive_symbol,$(PREFIX)/lib/libmachdev.a,ds_device_intr_alloc_msi); }; then \
 	    echo "(skipping: libmachdev already installed)"; \
 	else \
+	    echo "libmachdev: (re)building$$( [ "$(VIRTIO_MSIX)" = 1 ] && echo ' (installed library lacks the MSI device stubs)' )"; \
 	    rm -rf $(BUILD)/machdev-src $(BUILD)/machdev && \
 	    cp -a $(REPO_ROOT)/3p/hurd $(BUILD)/machdev-src && \
 	    cd $(BUILD)/machdev-src && \
@@ -569,6 +650,10 @@ libmachdev: hurd libtrivfs
 	fi
 	@echo "=== gate: libmachdev ==="
 	ls $(PREFIX)/lib/libmachdev.a $(PREFIX)/include/hurd/machdev.h >/dev/null
+	@if [ "$(VIRTIO_MSIX)" = 1 ]; then \
+	    $(call lib_has_archive_symbol,$(PREFIX)/lib/libmachdev.a,ds_device_intr_alloc_msi) || { \
+	        echo "gate: installed libmachdev.a lacks ds_device_intr_alloc_msi (virtio deviceServer links against it)" >&2; exit 1; }; \
+	fi
 
 # Pinned library versions: the skip predicates and gates below
 # must match the SHAs in pins.mk (libgpg-error 39d7b85a = 1.57,
@@ -1019,23 +1104,94 @@ VIRTIO_DIR ?= $(HOME)/src/virtio
 #   HURD_INCLUDE          include dir for the MIG stub generation
 #                         (-I flag and .defs prerequisites); equals
 #                         OVERLAY_INCLUDE so overlay .defs win.
+VIRTIO_MSIX ?=
+
+# Mode boundary (single place): the default INTx build links the shared
+# PREFIX libraries and reads overlay/shared headers; the opt-in MSI-X
+# build additionally prepends the shadow MSI_PREFIX (device.defs with
+# MSI routines, libpciaccess/libirqhelp with MSI symbols).  Putting the
+# shadow on the default path would poison every INTx link: the shadow
+# libirqhelp needs device_intr_*_msi stubs that the shared libmachuser
+# (built by glibc from the shared prefix device.defs) does not have.
+# 9pfs shares VIRTIO_COMMON_FLAGS but ignores LDFLAGS, so it only sees
+# the CPATH side, which is mode-correct for the same reason.
 OVERLAY_INCLUDE ?= $(PREFIX)/include
+ifeq ($(VIRTIO_MSIX),1)
+MSI_LIB_FLAGS := -L$(MSI_PREFIX)/lib
+MSI_INCLUDE := $(MSI_PREFIX)/include:
+# MSI-X MIG generation must use the shadow device.defs (with MSI
+# routines), not an overlay seeded from the shared prefix (without).
+HURD_INCLUDE ?= $(MSI_PREFIX)/include
+else
+MSI_LIB_FLAGS :=
+MSI_INCLUDE :=
 HURD_INCLUDE ?= $(OVERLAY_INCLUDE)
+endif
+# NOTE: to bisect device.defs differences, pass
+# HURD_INCLUDE=$(MSI_PREFIX)/include (MSI-X) or $(OVERLAY_INCLUDE)
+# (default) explicitly; the defaults above follow the mode.
 # Cross-compile flags shared by the virtio drivers and 9pfs (both link the
 # cross prefix the same way). VIRTIO_MAKEFLAGS adds HURD_SRC/HURD_PREFIX on
 # top; 9pfs inlines these directly with its own LIBS and MIG overrides.
 VIRTIO_COMMON_FLAGS = \
     PATH=$(PREFIX)/bin:$$PATH \
     CC=$(PREFIX)/bin/x86_64-gnu-gcc \
-    CPATH=$(OVERLAY_INCLUDE):$(PREFIX)/include
+    CPATH=$(MSI_INCLUDE)$(OVERLAY_INCLUDE):$(PREFIX)/include \
+    LDFLAGS="$(MSI_LIB_FLAGS)"
+
+# Private build directory for MSI-X virtio builds.  The virtio tree is a
+# single shared checkout ($(VIRTIO_DIR)) whose top level holds MSI-X
+# objects and legacy/ holds INTx objects; `make clean` there deletes
+# both layouts, so two hurdkit checkouts (or a default build racing an
+# MSI-X build) clobber each other mid-compile.  MSI-X builds therefore
+# never run in $(VIRTIO_DIR): the target below stages a private copy at
+# $(BUILD)/virtio-msix (tracked files only, via git ls-files, so stale
+# objects from another checkout/mode cannot leak in) and builds there.
+# The default INTx build keeps using $(VIRTIO_DIR)/legacy directly,
+# which is the layout the image staging and test scripts expect.
+ifeq ($(VIRTIO_MSIX),1)
+VIRTIO_BUILD_DIR := .
+VIRTIO_SRC_DIR ?= $(BUILD)/virtio-msix
+else
+VIRTIO_BUILD_DIR := legacy
+VIRTIO_SRC_DIR ?= $(VIRTIO_DIR)
+endif
+
+# Stage the private MSI-X tree from the virtio checkout.  Tracked files
+# only (git ls-files): untracked objects/binaries from a concurrent
+# default build must not be copied, or the mode stamp would happily
+# reuse INTx objects for an MSI-X link.  The destination is recreated
+# from scratch so files deleted upstream cannot linger as stale
+# objects/headers in the private tree.
+virtio-msix-tree: FORCE
+ifeq ($(VIRTIO_MSIX),1)
+	@rm -rf $(VIRTIO_SRC_DIR) && mkdir -p $(VIRTIO_SRC_DIR)
+	@git -C $(VIRTIO_DIR) ls-files -z | \
+	    while IFS= read -r -d '' f; do \
+	        mkdir -p "$(VIRTIO_SRC_DIR)/$$(dirname "$$f")" && \
+	        cp "$(VIRTIO_DIR)/$$f" "$(VIRTIO_SRC_DIR)/$$f"; \
+	    done
+	@echo "staged MSI-X virtio tree at $(VIRTIO_SRC_DIR)"
+else
+	@echo "virtio-msix-tree: not staging (VIRTIO_MSIX != 1; default INTx build uses $(VIRTIO_DIR) directly)"
+endif
 
 VIRTIO_MAKEFLAGS = \
     $(VIRTIO_COMMON_FLAGS) \
+    VIRTIO_MSIX=$(VIRTIO_MSIX) \
     HURD_PREFIX=$(PREFIX) \
     HURD_INCLUDE=$(HURD_INCLUDE) \
     HURD_SRC=$(REPO_ROOT)/3p/hurd \
     CFLAGS="$(CFLAGS)" \
     LIBS="shouldbeinlibc ihash ports iohelp fshelp trivfs pciaccess hurduser machuser irqhelp"
+
+# NOTE: these targets build virtio drivers per $VIRTIO_MSIX (default off =
+# INTx-only binaries under $(VIRTIO_DIR)/legacy/; =1 = MSI-X binaries in
+# the private $(VIRTIO_SRC_DIR)).  Gates spell the build tree via
+# VIRTIO_BUILD_DIR/VIRTIO_SRC_DIR so the same targets are correct in
+# either mode instead of silently testing the other layout.  The
+# top-level Makefile forwards an opt-in VIRTIO_MSIX=1 only when the
+# caller sets it, keeping legacy staging the default.
 
 # Hurd servers/translators to ship in a vm image (subdirs of 3p/hurd).
 # Must mirror the top-level Makefile's HURD_SERVERS_SUBDIRS default.
@@ -1057,33 +1213,52 @@ HURD_SERVERS_SUBDIRS ?= auth proc exec term ext2fs tmpfs fatfs \
 overlay-headers:
 	@mkdir -p $(BUILD)/overlay-include
 	@python3 $(REPO_ROOT)/toolchain/overlay_seed.py $(PREFIX)/include $(BUILD)/overlay-include
+	@if [ -f $(BUILD)/overlay-include/device/device.defs ] \
+	    && ! cmp -s $(BUILD)/overlay-include/device/device.defs \
+	              $(MSI_PREFIX)/include/device/device.defs 2>/dev/null; then \
+	    echo "overlay-headers: WARNING: overlay device/device.defs differs from the shadow copy in $(MSI_PREFIX)/include; re-seed (overlay-headers) or rebuild gnumach shadow headers if the drift is unintended" >&2; \
+	fi
+	@if [ -f $(BUILD)/overlay-include/hurd/irqhelp.h ] \
+	    && ! cmp -s $(BUILD)/overlay-include/hurd/irqhelp.h \
+	              $(MSI_PREFIX)/include/hurd/irqhelp.h 2>/dev/null; then \
+	    echo "overlay-headers: WARNING: overlay hurd/irqhelp.h differs from the shadow copy in $(MSI_PREFIX)/include; re-seed (overlay-headers) if unintended" >&2; \
+	fi
 
-virtio-9p: hurd libpciaccess libtrivfs libirqhelp
-	$(MAKE) -C $(VIRTIO_DIR) clean
-	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
-	@echo "=== gate: virtio-9p ==="
-	file $(VIRTIO_DIR)/legacy/virtio-9p
+# Template for the dynamic virtio drivers: the virtio repo Makefile's
+# default target builds every driver in one pass, so each hurdkit target
+# only (re)builds it and gates on the binaries it names.  The gate list
+# is per-driver because the repo Makefile builds more than each harness
+# installs (console .so modules, RPC clients, ...).  Prerequisites match
+# the historical spelling: 9p needs libtrivfs, the rest do not.
+# $(1) = target/driver name, $(2) = space-separated gate binaries
+# (relative to $(VIRTIO_BUILD_DIR)), $(3) = extra prerequisites (optional).
+define virtio_driver_target
+virtio-$(1): hurd libpciaccess libirqhelp $(3)
+	@exec 9>"$$(VIRTIO_SRC_DIR).lock"; flock 9; \
+	$$(MAKE) -C $$(VIRTIO_SRC_DIR) clean && \
+	$$(MAKE) -C $$(VIRTIO_SRC_DIR) $$(VIRTIO_MAKEFLAGS)
+	@echo "=== gate: virtio-$(1) ==="
+	$$(foreach b,$(2),file $$(VIRTIO_SRC_DIR)/$$(VIRTIO_BUILD_DIR)/$$(b);)
+endef
 
-# The repo Makefile's default target builds the translator and both
-# daemons in one pass, so this reuses the same invocation and gates on the
-# balloon binary.
-virtio-balloon: hurd libpciaccess libirqhelp
-	$(MAKE) -C $(VIRTIO_DIR) clean
-	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
-	@echo "=== gate: virtio-balloon ==="
-	file $(VIRTIO_DIR)/legacy/virtio-balloon
+# MSI-X builds stage a private tree first (see VIRTIO_SRC_DIR above);
+# virtio-msix-tree is a no-op in the default INTx mode.
+ifeq ($(VIRTIO_MSIX),1)
+VIRTIO_TREE_PREREQ := virtio-msix-tree
+else
+VIRTIO_TREE_PREREQ :=
+endif
 
-# Same build and gate shape as virtio-balloon: the repo Makefile's
-# default target already builds the blk driver, so this only names the
-# binaries the disk harness installs: virtio-blk (raw datapath +
-# Mach device translator) and vblk-client (the direct-RPC harness
-# client).
-virtio-blk: hurd libpciaccess libirqhelp
-	$(MAKE) -C $(VIRTIO_DIR) clean
-	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
-	@echo "=== gate: virtio-blk ==="
-	file $(VIRTIO_DIR)/legacy/virtio-blk
-	file $(VIRTIO_DIR)/legacy/vblk-client
+$(eval $(call virtio_driver_target,9p,virtio-9p,$(VIRTIO_TREE_PREREQ) libtrivfs))
+$(eval $(call virtio_driver_target,balloon,virtio-balloon,$(VIRTIO_TREE_PREREQ)))
+$(eval $(call virtio_driver_target,blk,virtio-blk vblk-client,$(VIRTIO_TREE_PREREQ)))
+$(eval $(call virtio_driver_target,net,virtio-net vnet-client,$(VIRTIO_TREE_PREREQ)))
+
+# Virtio driver builds run `make clean` in the active tree and rebuild
+# every driver in one pass, so two driver targets in one parallel make
+# race on clean/build artifacts (observed .mode-stamp failures).  The
+# template below serializes clean+build with a lockfile; `make -j`
+# still parallelizes inside each sub-make.
 
 # Static build of virtio-blk: links all Hurd libs (including libpciaccess.a)
 # into a single self-contained binary named virtio-blk.static, suitable for
@@ -1100,18 +1275,22 @@ virtio-blk: hurd libpciaccess libirqhelp
 # beside it.  The dynamic virtio-blk keeps that libports path.
 # The static libraries for shouldbeinlibc, ihash, ports, iohelp, fshelp,
 # trivfs, machdev, pciaccess, hurduser, machuser and irqhelp must be
-# pre-installed in $(PREFIX)/lib (built by the hurd/libtrivfs/libmachdev/
-# libirqhelp/libpciaccess targets). The pin in 3p/hurd blocks those targets
+# pre-installed (built by the hurd/libtrivfs/libmachdev/libirqhelp/
+# libpciaccess targets; pciaccess/irqhelp archives live in the shadow
+# MSI_PREFIX, the rest in PREFIX). The pin in 3p/hurd blocks those targets
 # here, so we check explicitly instead of declaring a make dependency.
-virtio-blk-static: libmachdev libpciaccess
-	$(MAKE) -C $(VIRTIO_DIR) clean
-	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
-	$(MAKE) -C $(VIRTIO_DIR) legacy/virtio-blk-machdev.o $(VIRTIO_MAKEFLAGS)
+virtio-blk-static: libmachdev libpciaccess $(VIRTIO_TREE_PREREQ)
+	@exec 9>"$(VIRTIO_SRC_DIR).lock"; flock 9; \
+	$(MAKE) -C $(VIRTIO_SRC_DIR) clean && \
+	$(MAKE) -C $(VIRTIO_SRC_DIR) $(VIRTIO_MAKEFLAGS) && \
+	$(MAKE) -C $(VIRTIO_SRC_DIR) $(VIRTIO_BUILD_DIR)/virtio-blk-machdev.o $(VIRTIO_MAKEFLAGS)
 	@missing=; \
-	for lib in shouldbeinlibc ihash ports iohelp fshelp trivfs machdev pciaccess hurduser machuser irqhelp; do \
-	    if [ ! -f "$(PREFIX)/lib/lib$${lib}.a" ]; then \
-	        missing="$$missing lib$${lib}.a"; \
-	    fi; \
+	for pair in shouldbeinlibc=$(PREFIX)/lib ihash=$(PREFIX)/lib ports=$(PREFIX)/lib \
+	            iohelp=$(PREFIX)/lib fshelp=$(PREFIX)/lib trivfs=$(PREFIX)/lib \
+	            machdev=$(PREFIX)/lib hurduser=$(PREFIX)/lib machuser=$(PREFIX)/lib \
+	            pciaccess=$(MSI_PREFIX)/lib irqhelp=$(MSI_PREFIX)/lib; do \
+	    lib=$${pair%%=*}; dir=$${pair#*=}; \
+	    [ -f "$$dir/lib$${lib}.a" ] || missing="$$missing lib$${lib}.a"; \
 	done; \
 	if [ -n "$$missing" ]; then \
 	    echo "virtio-blk-static: missing static libraries:$$missing" >&2; \
@@ -1119,37 +1298,33 @@ virtio-blk-static: libmachdev libpciaccess
 	    exit 1; \
 	fi
 	$(PREFIX)/bin/x86_64-gnu-gcc -static \
-	    $(VIRTIO_DIR)/legacy/virtio-blk.o \
-	    $(VIRTIO_DIR)/legacy/virtio-blk-dev.o \
-	    $(VIRTIO_DIR)/legacy/virtio-blk-req.o \
-	    $(VIRTIO_DIR)/legacy/virtio-blk-hurd.o \
-	    $(VIRTIO_DIR)/legacy/virtio-blk-machdev.o \
-	    $(VIRTIO_DIR)/legacy/virtio-pool.o \
-	    $(VIRTIO_DIR)/legacy/virtio-pci.o \
-	    $(VIRTIO_DIR)/legacy/virtio-pci-modern.o \
-	    $(VIRTIO_DIR)/legacy/virtio-queue.o \
-	    -o $(VIRTIO_DIR)/virtio-blk.static -pthread \
+	    $(MSI_LIB_FLAGS) -L$(PREFIX)/lib \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-blk.o \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-blk-dev.o \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-blk-req.o \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-blk-hurd.o \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-blk-machdev.o \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-pool.o \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-pci.o \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-pci-modern.o \
+	    $(VIRTIO_SRC_DIR)/$(VIRTIO_BUILD_DIR)/virtio-queue.o \
+	    -o $(VIRTIO_SRC_DIR)/virtio-blk.static -pthread \
 	    -Wl,--start-group \
 	    -lmachdev -lshouldbeinlibc -lihash -lports -liohelp -lfshelp \
 	    -ltrivfs -lpciaccess -lhurduser -lmachuser -lirqhelp \
 	    -Wl,--end-group
 	@echo "=== gate: virtio-blk-static ==="
-	file $(VIRTIO_DIR)/virtio-blk.static
+	file $(VIRTIO_SRC_DIR)/virtio-blk.static
 
-# Same build and gate shape as virtio-blk: the repo Makefile's default
-# target already builds the net driver, so this names the binary the
-# network harness installs: virtio-net (raw datapath + Mach device
-# translator).
-virtio-net: hurd libpciaccess libirqhelp
-	$(MAKE) -C $(VIRTIO_DIR) clean
-	$(MAKE) -C $(VIRTIO_DIR) $(VIRTIO_MAKEFLAGS)
-	@echo "=== gate: virtio-net ==="
-	file $(VIRTIO_DIR)/legacy/virtio-net
-	file $(VIRTIO_DIR)/legacy/vnet-client
-
-# Clean the virtio driver build artifacts in VIRTIO_DIR.
+# Clean the virtio driver build artifacts in the active tree only:
+# the default build cleans $(VIRTIO_DIR), an MSI-X build cleans the
+# private $(VIRTIO_SRC_DIR) and leaves $(VIRTIO_DIR) untouched.
 virtio-clean:
+ifeq ($(VIRTIO_MSIX),1)
+	@test -d $(VIRTIO_SRC_DIR) && $(MAKE) -C $(VIRTIO_SRC_DIR) clean || true
+else
 	$(MAKE) -C $(VIRTIO_DIR) clean
+endif
 
 verify-vm: 9pfs
 	@echo "=== V2: ELF check ==="
@@ -1204,7 +1379,8 @@ toolchain: 3p-pin Dockerfile.hurd-x86_64-gnu docker-stages.sh
 binutils gcc1 gcc2 gnumach mig glibc: toolchain
 	@echo "stages $@ are run by the container above (binutils -> gcc2, incl. MIG)"
 
-hurd gpg-error gcrypt libpciaccess 9pfs verify-vm: toolchain
+hurd gpg-error gcrypt libpciaccess libirqhelp libmachdev libtrivfs 9pfs verify-vm \
+virtio-9p virtio-balloon virtio-blk virtio-net virtio-gpu virtio-input virtio-serial virtio-vsock virtio-blk-static virtio-msix-tree virtio-clean: toolchain
 	@echo "stage $@ is not implemented in the docker backend yet;"
 	@echo "run it host-local: make -C toolchain $@ BACKEND=hostlocal"
 	@echo "(MIG, the Hurd headers and glibc are installed in the prefix;"

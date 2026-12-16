@@ -20,6 +20,10 @@ RAW_IMG       := $(IMG_DIR)/debian-hurd-amd64-$(VERSION).img
 # once, and the toolchain targets rm -rf their build subdirs, which deleted a
 # concurrent build's tree mid-compile ("can't create *.o: No such file").
 BUILD         ?= $(abspath $(REPO_ROOT))/build
+# Cross prefix holding hurdkit-built libraries (matches toolchain/Makefile):
+# the VM image ships libpciaccess/libirqhelp/libmachuser from here because
+# the packages image's versions predate the MSI-X symbols.
+PREFIX        ?= $(HOME)/opt/x86_64-gnu
 # Stamp for the extraction step: the tarball preserves the member mtime,
 # which is older than the tarball itself, so the raw image would otherwise
 # be extracted again on every make invocation.
@@ -89,19 +93,37 @@ SSH_KEY_DIR   := $(IMG_DIR)/keys
 # VIRTIO_DIR is overridable so a workbranch (e.g. ~/src/virtio) can be
 # built and tested without touching the checked-out tree.
 SHARE_DIR     := $(CURDIR)/$(IMG_DIR)/share
+# Opt-in MSI-X virtio build (default empty = INTx/legacy layout).
+VIRTIO_MSIX   ?=
 VIRTIO_DIR    ?= $(HOME)/src/virtio
 VIRTIO_NET_DIR ?= $(VIRTIO_DIR)
 VNET_IMG       ?= $(IMG_DIR)/hurd.vnet.qcow2
-# The toolchain builds the default (legacy/INTx) variant: binaries land
-# under legacy/ and must run against the guest's pre-MSI-X system
-# libraries.  Stage exactly those binaries, never a stale top-level
-# MSI-X build left by a VIRTIO_MSIX=1 experiment.
+# Virtio binary locations follow the build mode (see the VIRTIO_MSIX
+# block below): the default INTx build lands under legacy/ in the
+# shared virtio checkout and is staged exactly (never a stale top-level
+# MSI-X build); an opt-in VIRTIO_MSIX=1 build lands at the top level of
+# the private $(BUILD)/virtio-msix tree.  The *_BIN variables are the
+# single spelling image staging and the file-target rules share, so
+# the two modes cannot stage each other's binaries.
+ifeq ($(VIRTIO_MSIX),1)
+VIRTIO_TREE := $(BUILD)/virtio-msix
+VIRTIO_BLK_STATIC := $(VIRTIO_TREE)/virtio-blk.static
+VIRTIO_9P_BIN := $(VIRTIO_TREE)/virtio-9p
+VIRTIO_BALLOON_BIN := $(VIRTIO_TREE)/virtio-balloon
+VIRTIO_BLK_BIN := $(VIRTIO_TREE)/virtio-blk
+VIRTIO_BLK_CLIENT_BIN := $(VIRTIO_TREE)/vblk-client
+VIRTIO_NET_BIN := $(VIRTIO_TREE)/virtio-net
+VIRTIO_NET_CLIENT_BIN := $(VIRTIO_TREE)/vnet-client
+else
+VIRTIO_TREE := $(VIRTIO_DIR)
+VIRTIO_BLK_STATIC := $(VIRTIO_DIR)/virtio-blk.static
 VIRTIO_9P_BIN := $(VIRTIO_DIR)/legacy/virtio-9p
 VIRTIO_BALLOON_BIN := $(VIRTIO_DIR)/legacy/virtio-balloon
 VIRTIO_BLK_BIN := $(VIRTIO_DIR)/legacy/virtio-blk
 VIRTIO_BLK_CLIENT_BIN := $(VIRTIO_DIR)/legacy/vblk-client
 VIRTIO_NET_BIN := $(VIRTIO_NET_DIR)/legacy/virtio-net
 VIRTIO_NET_CLIENT_BIN := $(VIRTIO_NET_DIR)/legacy/vnet-client
+endif
 # The gnumach source checkout used for the kernel build. Override this to
 # build a worktree instead of the pinned 3p checkout.
 GNUMACH_DIR   ?= 3p/gnumach
@@ -125,6 +147,20 @@ CFLAGS ?= -O2 -g -Wall
 # Forwarded to every toolchain sub-make below.
 OVERLAY_INCLUDE ?=
 TOOLCHAIN_OVERLAY_ARG := $(if $(OVERLAY_INCLUDE),OVERLAY_INCLUDE=$(OVERLAY_INCLUDE))
+# Opt-in MSI-X virtio build (see toolchain/Makefile): empty (default) builds
+# the INTx-only drivers under legacy/ and stages those binaries above; set
+# VIRTIO_MSIX=1 to build the top-level MSI-X layout instead, which needs the
+# shadow MSI_PREFIX libraries shipped in the VM image (see SHIPPED_LIB_DIRS).
+# Forwarded, never forced, so the shipped image stays on the legacy staging
+# path unless the caller explicitly opts in.
+TOOLCHAIN_VIRTIO_MSIX_ARG := $(if $(VIRTIO_MSIX),VIRTIO_MSIX=$(VIRTIO_MSIX))
+# Common virtio forwarding bundle: every toolchain sub-make below that
+# builds a virtio driver needs the mode flag, the source tree, CFLAGS
+# and the overlay arg.  One spelling means a new forwarded variable
+# cannot be forgotten on one target (the failure mode this replaced:
+# 14 hand-copied argument lists).
+TOOLCHAIN_VIRTIO_ARGS = $(TOOLCHAIN_VIRTIO_MSIX_ARG) VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+TOOLCHAIN_VIRTIO_NET_ARGS = $(TOOLCHAIN_VIRTIO_MSIX_ARG) VIRTIO_DIR=$(VIRTIO_NET_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 # The vm image and its overlay directory.
 HURD_VM_IMG           := $(IMG_DIR)/hurd.vm.qcow2
 HURD_OVERLAY_DIR      := $(TMP_DIR)/vm-overlay
@@ -535,10 +571,10 @@ smp-kernel: fetch-3p ; $(MAKE) -C toolchain gnumach-kernel $(TOOLCHAIN_OVERLAY_A
 up-kernel: fetch-3p ; $(MAKE) -C toolchain gnumach-kernel $(TOOLCHAIN_OVERLAY_ARG) \
 	GNUMACH_DIR=$(abspath $(GNUMACH_DIR)) GNUMACH_NCPUS=1
 9pfs: fetch-3p         ; $(MAKE) -C toolchain 9pfs $(TOOLCHAIN_OVERLAY_ARG)
-virtio-9p: fetch-3p    ; $(MAKE) -C toolchain virtio-9p VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
-virtio-balloon: fetch-3p    ; $(MAKE) -C toolchain virtio-balloon VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
-virtio-blk: fetch-3p    ; $(MAKE) -C toolchain virtio-blk VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
-virtio-net: fetch-3p    ; $(MAKE) -C toolchain virtio-net VIRTIO_DIR=$(VIRTIO_NET_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+virtio-9p: fetch-3p    ; $(MAKE) -C toolchain virtio-9p $(TOOLCHAIN_VIRTIO_ARGS)
+virtio-balloon: fetch-3p    ; $(MAKE) -C toolchain virtio-balloon $(TOOLCHAIN_VIRTIO_ARGS)
+virtio-blk: fetch-3p    ; $(MAKE) -C toolchain virtio-blk $(TOOLCHAIN_VIRTIO_ARGS)
+virtio-net: fetch-3p    ; $(MAKE) -C toolchain virtio-net $(TOOLCHAIN_VIRTIO_NET_ARGS)
 virtio-clean: fetch-3p ; $(MAKE) -C toolchain virtio-clean VIRTIO_DIR=$(VIRTIO_DIR) $(TOOLCHAIN_OVERLAY_ARG)
 storeio: fetch-3p       ; $(MAKE) -C toolchain storeio $(TOOLCHAIN_OVERLAY_ARG)
 hurd-servers: fetch-3p   ; $(MAKE) -C toolchain hurd-servers $(TOOLCHAIN_OVERLAY_ARG)
@@ -713,7 +749,7 @@ $(BUILD)/hurd/storeio/storeio.static:
 	$(MAKE) -C toolchain storeio CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
 $(VIRTIO_9P_BIN):
-	$(MAKE) -C toolchain virtio-9p VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+	$(MAKE) -C toolchain virtio-9p $(TOOLCHAIN_VIRTIO_ARGS)
 
 3p/9pfs/9pfs:
 	$(MAKE) -C toolchain 9pfs CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
@@ -725,19 +761,19 @@ $(BUILD)/gnumach-kernel/gnumach: $(GNUMACH_SOURCES)
 	$(MAKE) -C toolchain gnumach-kernel GNUMACH_NCPUS=$(GNUMACH_NCPUS) GNUMACH_TICKLESS=$(GNUMACH_TICKLESS) GNUMACH_DEVICE_DRIVERS=$(GNUMACH_DEVICE_DRIVERS) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
 $(VIRTIO_NET_BIN):
-	$(MAKE) -C toolchain virtio-net VIRTIO_DIR=$(VIRTIO_NET_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+	$(MAKE) -C toolchain virtio-net $(TOOLCHAIN_VIRTIO_NET_ARGS)
 
-$(VIRTIO_DIR)/virtio-blk.static:
-	$(MAKE) -C toolchain virtio-blk-static VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+$(VIRTIO_BLK_STATIC):
+	$(MAKE) -C toolchain virtio-blk-static $(TOOLCHAIN_VIRTIO_ARGS)
 
 $(VIRTIO_BALLOON_BIN):
-	$(MAKE) -C toolchain virtio-balloon VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+	$(MAKE) -C toolchain virtio-balloon $(TOOLCHAIN_VIRTIO_ARGS)
 
 $(VIRTIO_BLK_BIN) $(VIRTIO_BLK_CLIENT_BIN):
-	$(MAKE) -C toolchain virtio-blk VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+	$(MAKE) -C toolchain virtio-blk $(TOOLCHAIN_VIRTIO_ARGS)
 
 $(VIRTIO_NET_CLIENT_BIN):
-	$(MAKE) -C toolchain virtio-net VIRTIO_DIR=$(VIRTIO_NET_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+	$(MAKE) -C toolchain virtio-net $(TOOLCHAIN_VIRTIO_NET_ARGS)
 
 # Build the vm image: hurd.vm.qcow2 layered on hurd.packages.qcow2, shipping
 # the tickless gnumach kernel, hurd servers/translators, all four virtio
@@ -752,13 +788,38 @@ $(BUILD)/hurd-servers/.stamp: $(HURD_SOURCES) toolchain/Makefile toolchain/pins.
 
 hurd-vm-image: $(HURD_VM_IMG)
 
+# Hurdkit-built libraries the dynamic MSI-X virtio drivers bind at
+# runtime.  The packages image's versions predate the MSI-X symbols
+# (pci_device_get_msix_info, irqhelp_install_msix_handler,
+# device_intr_alloc_msi/release_msi), and lazy PLT resolution of a
+# missing symbol wedges the caller instead of erroring, so MSI-X
+# images ship the hurdkit builds.  libpciaccess/libirqhelp come from
+# the per-checkout shadow MSI_PREFIX (never the shared PREFIX, so
+# checkouts cannot contaminate each other); libmachuser stays shared
+# (generated MIG stubs, additive weak symbols).  The default INTx
+# image ships none of these: its drivers must run against the guest's
+# pre-MSI-X system libraries, and the shadow libirqhelp's undefined
+# MSI references would wedge them.  Soname globs (not exact versions)
+# because the version tail changes with upstream releases; the bare
+# .so symlink is skipped (only *.so.<digit>* real files ship).
+MSI_PREFIX ?= $(BUILD)/msi-prefix
+ifeq ($(VIRTIO_MSIX),1)
+SHIPPED_LIB_DIRS := libpciaccess.so.0=$(MSI_PREFIX)/lib libirqhelp.so.0=$(MSI_PREFIX)/lib libmachuser.so.1=$(PREFIX)/lib
+else
+SHIPPED_LIB_DIRS :=
+endif
+# Image prerequisites derived from SHIPPED_LIB_DIRS so the prereq list
+# cannot drift from the copy loop below.
+SHIPPED_LIB_PREREQS := $(foreach pair,$(SHIPPED_LIB_DIRS),$(wildcard $(subst =,/lib/,$(pair))*))
+
 $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py \
         $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp \
         $(BUILD)/hurd-servers/libpipe/libpipe.so.0.3 \
-        $(VIRTIO_BALLOON_BIN) $(VIRTIO_DIR)/virtio-blk.static \
+        $(VIRTIO_BALLOON_BIN) $(VIRTIO_BLK_STATIC) \
         $(VIRTIO_NET_BIN) $(VIRTIO_9P_BIN) \
         $(BUILD)/hurd/storeio/storeio.static \
-        3p/9pfs/9pfs cfg/grub.cfg cfg/network/interfaces $(HURD_SOURCES)
+        3p/9pfs/9pfs cfg/grub.cfg cfg/network/interfaces $(HURD_SOURCES) Makefile \
+        $(SHIPPED_LIB_PREREQS)
 	rm -rf $(HURD_OVERLAY_DIR)
 	$(MKDIR_P) $(HURD_OVERLAY_DIR)/hurd
 	# Hurd servers/translators from the out-of-tree build tree.
@@ -807,9 +868,23 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
 	$(MKDIR_P) $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu
 	cp $(BUILD)/hurd-servers/libpipe/libpipe.so.0.3 $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/libpipe.so.0.3 || exit 1; \
 	chmod 755 $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/libpipe.so.0.3
+	# Ship the hurdkit builds in SHIPPED_LIB_DIRS (see its definition):
+	# the packages image's versions predate the MSI-X symbols, and
+	# lazy PLT resolution wedges the driver on a missing symbol.
+	# virtio-blk.static already links libpciaccess statically.
+	for _pair in $(SHIPPED_LIB_DIRS); do \
+	    _soname=$${_pair%%=*}; _libdir=$${_pair#*=}; \
+	    _found=; \
+	    for _src in $$_libdir/$$_soname*; do \
+	        [ -f "$$_src" ] || continue; _lib=$$(basename $$_src); \
+	        case "$$_lib" in *.so.[0-9]*) cp $$_src $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/$$_lib || exit 1; \
+	            chmod 755 $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/$$_lib; _found=1 ;; esac; \
+	    done; \
+	    test -n "$$_found" || { echo "missing: $$_soname versioned library in $$_libdir" >&2; exit 1; }; \
+	done
 	# Virtio drivers and 9pfs translator.
 	cp $(VIRTIO_BALLOON_BIN) $(HURD_OVERLAY_DIR)/hurd/virtio-balloon
-	cp $(VIRTIO_DIR)/virtio-blk.static $(HURD_OVERLAY_DIR)/hurd/virtio-blk.static
+	cp $(VIRTIO_BLK_STATIC) $(HURD_OVERLAY_DIR)/hurd/virtio-blk.static
 	cp $(VIRTIO_NET_BIN) $(HURD_OVERLAY_DIR)/hurd/virtio-net
 	cp $(VIRTIO_9P_BIN)      $(HURD_OVERLAY_DIR)/hurd/virtio-9p
 	cp 3p/9pfs/9pfs                 $(HURD_OVERLAY_DIR)/hurd/9pfs

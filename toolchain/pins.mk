@@ -21,6 +21,9 @@
 # ("repo:@branch"): each pin checkout tracks that branch, so an upstream push
 # moves the build forward with it. glibc's hurdkit branch carries the local
 # sigstate-lock recovery patches on top of the glibc-2.42 release.
+# libpciaccess is pinned to a hash: its hurdkit branch (MSI-X capability
+# parsing on top of the Hurd-backend compile fix) exists only locally and
+# cannot be fetched from origin, so a branch pin would fail on a fresh clone.
 3P_PINS := \
 	mig:@hurdkit \
 	glibc:@hurdkit \
@@ -28,7 +31,7 @@
 	hurd:@hurdkit \
 	parted:35909e6ae55fdfbde03c449a0ca170dda6bbbd3b \
 	9pfs:@hurdkit \
-	libpciaccess:e33aa5fd28f63b9842e36c1a8a954577eec042e3 \
+	libpciaccess:cf38714fae0a46e4b5834942d2c6b3f331ab6b68 \
 	libgcrypt:089ff0edf61ba829714a568778087eeac5b0df82 \
 	libgpg-error:39d7b85a7d69975f1dfec5a0add10b4d57dcfc9e
 

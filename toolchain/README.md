@@ -99,7 +99,11 @@ Consumers covered today:
 - Virtio drivers: `CPATH` gets the overlay first, and MIG stub generation
   uses `HURD_INCLUDE=$(OVERLAY_INCLUDE)` for both `-I` and `.defs`
   prerequisites. `HURD_PREFIX` remains the real install prefix; never point
-  it at an include directory.
+  it at an include directory. In opt-in MSI-X mode (`VIRTIO_MSIX=1`) the
+  shadow `$(BUILD)/msi-prefix` is prepended instead and `HURD_INCLUDE`
+  defaults to the shadow include dir (see below).
+- `overlay-headers` warns when the overlay's `device/device.defs` or
+  `hurd/irqhelp.h` drifts from the shadow copies in `$(BUILD)/msi-prefix`.
 
 Known limits (by design — the overlay is opt-in):
 
@@ -123,6 +127,28 @@ Known limits (by design — the overlay is opt-in):
   host-local consumer stages (`hurd`, `gpg-error`, `gcrypt`,
   `libpciaccess`, `9pfs`, virtio, `hurd-servers`); use the host-local
   backend for overlay builds.
+- Virtio driver targets (`virtio-9p`, `virtio-balloon`, `virtio-blk`,
+  `virtio-net`, `virtio-blk-static`) are serialized with a lockfile
+  (`$(VIRTIO_SRC_DIR).lock`): each runs `make clean` in the active tree
+  and rebuilds every driver in one pass, so parallel goals would race.
+  `make -j` still parallelizes inside each sub-make. Build them
+  sequentially in scripts that need multiple drivers.
+
+## MSI-X virtio builds (opt-in)
+
+Default builds are INTx-only (`legacy/` in the shared virtio checkout).
+`VIRTIO_MSIX=1` additionally prepends the per-checkout shadow prefix
+(`$(BUILD)/msi-prefix`: gnumach device headers with MSI routines,
+`libpciaccess`/`libirqhelp` with MSI symbols), uses the shadow
+`device.defs` for MIG generation, and builds in a private copy at
+`$(BUILD)/virtio-msix` (staged by `virtio-msix-tree`, tracked files
+only, recreated each run) so concurrent checkouts cannot clobber each
+other. Top-level `*_BIN` locations, `virtio-blk.static`, and shipped
+image libraries follow the same switch. Note the MSI-X link currently
+needs `device_intr_*_msi` stubs in `libmachuser` (glibc-built from the
+shared-prefix `device.defs`); until a shadow `libmachuser` exists,
+prefer the default INTx build for shipping.
+
 - `storeio` and the prefix-installing library targets (`hurd`, `libtrivfs`,
   `libirqhelp`, `libmachdev`, `hurd-libstore`, `gpg-error`, `gcrypt`,
   `glibc`, `mig`) deliberately
