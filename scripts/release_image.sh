@@ -319,9 +319,10 @@ fi
 if grep -qF "$SSH_INIT_MARKER" "$TMP_DIR/ssh.init"; then
     log "$SSH_INIT already generates host keys on first boot"
 else
-    # The anchor is the start case, which launches sshd without ever
-    # calling check_config.
-    if ! grep -qF 'start)' "$TMP_DIR/ssh.init"; then
+    # The anchor is the start case label, which launches sshd without
+    # ever calling check_config. Matched with its leading whitespace
+    # and newline so restart)/try-restart) do not count.
+    if ! grep -qF '  start)' "$TMP_DIR/ssh.init"; then
         log_err "$SSH_INIT has no recognizable start case; refusing to patch blind"
         exit 1
     fi
@@ -329,7 +330,7 @@ else
 import sys
 src, dst, marker = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(src).read()
-anchor = "start)"
+anchor = "\n  start)\n"
 # Define the helper once, right after the PATH export that precedes
 # the case statement, then call it as the first step of start.
 helper = (
@@ -345,7 +346,7 @@ assert text.count(anchor) == 1, f"expected 1 anchor, found {text.count(anchor)}"
 path_line = 'export PATH="${PATH:+$PATH:}/usr/sbin:/sbin"'
 assert text.count(path_line) == 1, f"expected 1 PATH line, found {text.count(path_line)}"
 text = text.replace(path_line, path_line + helper, 1)
-text = text.replace(anchor + "\n", anchor + "\n\tensure_host_keys\n", 1)
+text = text.replace(anchor, anchor + "\tensure_host_keys\n", 1)
 # check_config is reached by restart/reload/try-restart: generate
 # there too, so those paths never test a keyless config.
 config_anchor = "check_config() {"
