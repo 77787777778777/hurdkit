@@ -286,6 +286,7 @@ put_guest stress_wedges
 put_guest glibc_stress
 put_guest check_async_cancel
 put_guest check_fork_crit
+put_guest check_signal_posix
 
 guest_run() {
     timeout "$PHASE_TIMEOUT" ssh "${SSH_OPTS[@]}" root@"$SSH_HOST" "SMP_JSON=1 SMP_UP=$SMP_UP $*"
@@ -521,9 +522,14 @@ run_phase "stress_wedges" "/tmp/stress_wedges" "all" "0"
 # (see tests/smp/glibc_stress.c).  Budget 0 disables its watchdog.
 run_phase "glibc_stress" "/tmp/glibc_stress" "0"
 
-# --- Phase 29: async-cancel and fork-in-critical checks ---
+# --- Phase 29: async-cancel, fork-in-critical, POSIX signal checks ---
 run_phase "check_async_cancel" "/tmp/check_async_cancel"
 run_phase "check_fork_crit" "/tmp/check_fork_crit"
+# POSIX-required signal semantics (fatal signals, SIGCHLD, sigwait,
+# mask inheritance, handler deferral, abort-blocked).  See
+# tests/smp/check_signal_posix.c; intentional Hurd divergence is
+# not tested here.
+run_phase "check_signal_posix" "/tmp/check_signal_posix"
 
 # --- Phase 30: serial-log sanity ---
 # Grep the serial log for panics, fatal AP start failures, or stranded IRQs.
@@ -547,7 +553,7 @@ local_overall=$([[ "$FAILED" -eq 0 ]] && echo true || echo false)
 # then slurp into a single phases array with jq --slurp.
 PHASES_FILE="${RESULTS_DIR}/phases.json"
 {
-    for phase in smp__bin_true pset_stress thread_stress lock_stress rwlock_stress cond_stress sem_stress exception_stress fork_exec_stress rpc_stress sock_stress dir_stress ipc_stress vm_stress mmap_stress signal_stress mach_signal_stress pipe_stress timer_stress file_stress fd_stress thread_churn vm_protect_stress port_transfer_stress affinity_stress stress_wedges glibc_stress check_async_cancel check_fork_crit; do
+    for phase in smp__bin_true pset_stress thread_stress lock_stress rwlock_stress cond_stress sem_stress exception_stress fork_exec_stress rpc_stress sock_stress dir_stress ipc_stress vm_stress mmap_stress signal_stress mach_signal_stress pipe_stress timer_stress file_stress fd_stress thread_churn vm_protect_stress port_transfer_stress affinity_stress stress_wedges glibc_stress check_async_cancel check_fork_crit check_signal_posix; do
         pj="${RESULTS_DIR}/${phase}.json"
         if [[ -f "$pj" ]]; then
             pname="$phase"
