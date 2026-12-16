@@ -17,12 +17,13 @@
 
 # Verified commits the toolchain builds against (keyed by repo name,
 # "repo:sha"). Matches the 3P_PINS that used to live in toolchain/Makefile.
-# gnumach and hurd are pinned to branches instead of hashes
+# mig, glibc, gnumach and hurd are pinned to branches instead of hashes
 # ("repo:@branch"): each pin checkout tracks that branch, so an upstream push
-# moves the build forward with it
+# moves the build forward with it. glibc's hurdkit branch carries the local
+# sigstate-lock recovery patches on top of the glibc-2.42 release.
 3P_PINS := \
 	mig:@hurdkit \
-	glibc:d7be9df5ad9febb95e608e28dad3d89aa2049e33 \
+	glibc:@hurdkit \
 	gnumach:@hurdkit \
 	hurd:@hurdkit \
 	parted:35909e6ae55fdfbde03c449a0ca170dda6bbbd3b \

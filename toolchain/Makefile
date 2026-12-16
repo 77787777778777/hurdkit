@@ -47,7 +47,7 @@ GCC_VER      := 15.3.0
 	gpg-error gcrypt \
 	hurd-libstore parted storeio hurd-servers \
 	virtio-9p virtio-balloon virtio-blk virtio-net 9pfs verify-vm \
-	clean tooldir 3p-pin glibc-rebuild overlay-headers \
+	clean tooldir 3p-pin glibc-rebuild glibc-build glibc-configure glibc-clean overlay-headers \
 	prefix-audit prefix-repair \
 	virtio-clean
 
@@ -282,7 +282,13 @@ glibc: gnumach mig hurd-headers
 
 # Stage 2 builds without --with-sysroot (see the stage 6 note in
 # stuff/crosscompile_plan.md), so the target tools, libraries and headers
-# resolve through the $(PREFIX)/x86_64-gnu tooldir. binutils populates
+# resolve through the $(PREFIX)/x86_64-gnu tooldir. Because that tooldir
+# include dir is on the compiler's default system include path, the Hurd
+# configures below must not pass "-I$(PREFIX)/include" or CPATH for it:
+# GCC demotes a duplicate system directory to its system position anyway,
+# and a plain -I copy would shadow in-tree headers that must win (for
+# example pfinet's bundled Linux <net/route.h> and its #include_next chain
+# into glibc). The prefix headers are found with no flags at all. binutils populates
 # tooldir/bin itself; include and lib have no flat equivalent after the
 # prefix install and are created here as symlinks. The binutils install
 # already creates a real tooldir/lib (for lib/ldscripts), so a real
@@ -308,12 +314,44 @@ tooldir:
 # Stage 6). Not part of the default `toolchain` chain: the C-fallback
 # initial glibc is what the verification matrix ran against first, and
 # re-running it from scratch is occasionally desirable but never required.
-glibc-rebuild: gcc2
-	rm -rf $(BUILD)/glibc && mkdir -p $(BUILD)/glibc && cd $(BUILD)/glibc && \
-	PATH=$(PREFIX)/bin:$$PATH \
+# Incremental glibc rebuilds (split from glibc-rebuild): the build
+# tree at $(BUILD)/glibc is kept between runs.  glibc-configure does
+# a clean configure (use after changing PREFIX/configure flags, or
+# when the tree is stale); glibc-build just runs make+install in the
+# existing tree, so touching one 3p/glibc source file rebuilds only
+# what changed (seconds) instead of a full reconfigure+rebuild.
+# glibc-clean removes the build tree.  glibc-rebuild is the original
+# clean+configure+build+remove-tree behaviour, kept for from-scratch
+# rebuilds; note it discards the incremental tree.
+GLIBC_BUILD_DIR := $(BUILD)/glibc
+GLIBC_CONFIGURE_ENV = PATH=$(PREFIX)/bin:$$PATH \
 	CXX=$(PREFIX)/bin/x86_64-gnu-g++ \
 	CPPFLAGS="-idirafter $(REPO_ROOT)/3p/hurd -idirafter $(PREFIX)/include -DUNIXOID_TRAPS=0" \
-	CPATH=$(PREFIX)/include \
+	CPATH=$(PREFIX)/include
+
+glibc-clean:
+	rm -rf $(GLIBC_BUILD_DIR)
+
+glibc-configure: gcc2
+	rm -rf $(GLIBC_BUILD_DIR) && mkdir -p $(GLIBC_BUILD_DIR) && cd $(GLIBC_BUILD_DIR) && \
+	$(GLIBC_CONFIGURE_ENV) \
+	$(REPO_ROOT)/3p/glibc/configure --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
+	    --enable-obsolete-rpc --disable-multilib
+	@echo "=== gate: glibc configured in $(GLIBC_BUILD_DIR) ==="
+
+glibc-build: gcc2
+	@test -f $(GLIBC_BUILD_DIR)/config.h || { \
+	    echo "glibc-build: no configured tree at $(GLIBC_BUILD_DIR); run 'make glibc-configure' first" >&2; \
+	    exit 1; }
+	cd $(GLIBC_BUILD_DIR) && \
+	PATH=$(PREFIX)/bin:$$PATH make -j$(NPROC) MIG="$(PREFIX)/bin/mig -I$(PREFIX)/include" && \
+	PATH=$(PREFIX)/bin:$$PATH make install MIG="$(PREFIX)/bin/mig -I$(PREFIX)/include"
+	@echo "=== gate: glibc (incremental) rebuilt against x86_64-gnu-g++ ==="
+	ls $(PREFIX)/lib/libc.so.* >/dev/null
+
+glibc-rebuild: gcc2
+	rm -rf $(BUILD)/glibc && mkdir -p $(BUILD)/glibc && cd $(BUILD)/glibc && \
+	$(GLIBC_CONFIGURE_ENV) \
 	$(REPO_ROOT)/3p/glibc/configure --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
 	    --enable-obsolete-rpc --disable-multilib && \
 	PATH=$(PREFIX)/bin:$$PATH make -j$(NPROC) MIG="$(PREFIX)/bin/mig -I$(PREFIX)/include" && \
@@ -374,7 +412,7 @@ hurd: mig glibc
 	    export PATH=$(PREFIX)/bin:$$PATH && \
 	    mkdir -p $(BUILD)/hurd && cd $(BUILD)/hurd && \
 	    CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
-	    CPPFLAGS="-I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	    CPPFLAGS="" LDFLAGS="-L$(PREFIX)/lib" \
 	    $(BUILD)/hurd-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
 	        --without-parted --without-libtirpc --without-libdaemon \
@@ -459,7 +497,7 @@ libtrivfs: hurd mig
 	    export PATH=$(PREFIX)/bin:$$PATH && \
 	    mkdir -p $(BUILD)/hurd && cd $(BUILD)/hurd && \
 	    CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
-	    CPPFLAGS="-I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	    CPPFLAGS="" LDFLAGS="-L$(PREFIX)/lib" \
 	    $(BUILD)/hurd-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
 	        --without-parted --without-libtirpc --without-libdaemon \
@@ -486,7 +524,7 @@ libirqhelp: hurd mig
 	    export PATH=$(PREFIX)/bin:$$PATH && \
 	    mkdir -p $(BUILD)/hurd && cd $(BUILD)/hurd && \
 	    CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
-	    CPPFLAGS="-I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	    CPPFLAGS="" LDFLAGS="-L$(PREFIX)/lib" \
 	    $(BUILD)/hurd-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
 	        --without-parted --without-libtirpc --without-libdaemon \
@@ -518,7 +556,7 @@ libmachdev: hurd libtrivfs
 	    export PATH=$(PREFIX)/bin:$$PATH && \
 	    mkdir -p $(BUILD)/machdev && cd $(BUILD)/machdev && \
 	    CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
-	    CPPFLAGS="-I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	    CPPFLAGS="" LDFLAGS="-L$(PREFIX)/lib" \
 	    $(BUILD)/machdev-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
 	        --without-parted --without-libtirpc --without-libdaemon \
@@ -665,7 +703,7 @@ hurd-libstore: hurd mig
 	    mkdir -p $(BUILD)/hurd-libstore && cd $(BUILD)/hurd-libstore && \
 	    PATH=$(PREFIX)/bin:$$PATH \
 	    CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
-	    CPPFLAGS="-I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	    CPPFLAGS="" LDFLAGS="-L$(PREFIX)/lib" \
 	    $(BUILD)/hurd-libstore-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
 	        --without-parted --without-libtirpc --without-libdaemon \
@@ -800,7 +838,7 @@ storeio: hurd mig parted
 	mkdir -p $(BUILD)/hurd && cd $(BUILD)/hurd && \
 	    PATH=$(PREFIX)/bin:$$PATH \
 	    CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
-	    CPPFLAGS="-I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	    CPPFLAGS="" LDFLAGS="-L$(PREFIX)/lib" \
 	    $(BUILD)/hurd-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
 	        --with-parted --without-libtirpc --without-libdaemon \
@@ -879,7 +917,7 @@ hurd-servers: hurd mig parted
 	mkdir -p $(BUILD)/hurd-servers && cd $(BUILD)/hurd-servers && \
 	PATH=$(PREFIX)/bin:$$PATH \
 	CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
-	CPPFLAGS="-isystem $(OVERLAY_INCLUDE) -I$(PREFIX)/include" LDFLAGS="-L$(PREFIX)/lib" CPATH=$(PREFIX)/include \
+	CPPFLAGS="-isystem $(OVERLAY_INCLUDE)" LDFLAGS="-L$(PREFIX)/lib" \
 	CFLAGS="$(CFLAGS)" \
 	$(BUILD)/hurd-servers-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
