@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the counters kernel image and run the rpc_bench microbenchmarks
-# (null / queued / handoff) plus a boot-workload counter snapshot.
+# (null / queued / handoff / blocking) plus a boot-workload counter snapshot.
 # Results land in img/tmp/results/rpc-bench-<timestamp>.log and are
 # printed to stdout. KVM when available (-cpu host), else TCG
 # (-cpu max, labeled non-comparable). Override with RPC_BENCH_IMG,
@@ -57,11 +57,13 @@ scp -P "$SSH_PORT" -i "$VT_SSH_KEY" -o StrictHostKeyChecking=no -o UserKnownHost
 SSH_OPTS=(-i "$VT_SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10)
 # Overall bench budget: boot probe (vt_boot) plus this timeout covers
 # a wedged guest; rpc_bench itself has alarm(60) + per-op 1s/5s
-# mach_msg timeouts. 124 from `timeout` means the guest hung.
+# mach_msg timeouts (blocking shape: 2000 rounds * 100us server
+# delay = 0.2s + overhead, well inside the budget). 124 from
+# `timeout` means the guest hung.
 BENCH_TIMEOUT="${BENCH_TIMEOUT:-180}"
-echo "rpc_bench: running null/queued/handoff (100k/10k/10k), timeout ${BENCH_TIMEOUT}s..." | tee -a "$RESULTS_FILE"
+echo "rpc_bench: running null/queued/handoff/blocking (100k/10k/10k/2000), timeout ${BENCH_TIMEOUT}s..." | tee -a "$RESULTS_FILE"
 bench_rc=0
-out=$(timeout "$BENCH_TIMEOUT" ssh "${SSH_OPTS[@]}" root@"$SSH_HOST" "/tmp/rpc_bench 100000 10000 10000" 2>&1) || bench_rc=$?
+out=$(timeout "$BENCH_TIMEOUT" ssh "${SSH_OPTS[@]}" root@"$SSH_HOST" "/tmp/rpc_bench 100000 10000 10000 2000" 2>&1) || bench_rc=$?
 echo "$out" | tee -a "$RESULTS_FILE"
 echo "$out" | grep '^{' >> "$RESULTS_FILE.jsonl" || true
 if [[ $bench_rc -eq 124 ]]; then
@@ -74,7 +76,7 @@ fi
 # Boot workload snapshot: run a few everyday commands, then counters again
 echo "rpc_bench: boot workload (ls /hurd, sync)..." | tee -a "$RESULTS_FILE"
 ssh "${SSH_OPTS[@]}" root@"$SSH_HOST" "ls /hurd >/dev/null; ls / >/dev/null; sync" 2>&1 | tee -a "$RESULTS_FILE" || true
-out2=$(timeout 120 ssh "${SSH_OPTS[@]}" root@"$SSH_HOST" "/tmp/rpc_bench 1000 80 100" 2>&1) || true
+out2=$(timeout 120 ssh "${SSH_OPTS[@]}" root@"$SSH_HOST" "/tmp/rpc_bench 1000 80 100 50" 2>&1) || true
 echo "--- after-workload small run (counters are cumulative; deltas vs startup baseline in analysis) ---" | tee -a "$RESULTS_FILE"
 echo "$out2" | tee -a "$RESULTS_FILE"
 timeout 30 ssh "${SSH_OPTS[@]}" root@"$SSH_HOST" "poweroff" 2>&1 || true
