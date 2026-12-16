@@ -217,6 +217,7 @@ build_one file_stress.c    file_stress  -lpthread  || FAILED=1
 build_one vm_protect_stress.c vm_protect_stress -lpthread  || FAILED=1
 build_one port_transfer_stress.c port_transfer_stress -lpthread -lmachuser  || FAILED=1
 build_one affinity_stress.c affinity_stress -lpthread -lmachuser  || FAILED=1
+build_one thread_churn.c thread_churn -lpthread  || FAILED=1
 
 if [[ "$FAILED" -ne 0 ]]; then
     exit 1

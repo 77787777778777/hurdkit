@@ -110,6 +110,9 @@ GNUMACH_NCPUS ?= 1
 # Tickless gnumach build (requires GNUMACH_NCPUS=1, see
 # 3p/gnumach/kern/mach_clock.h).
 GNUMACH_TICKLESS ?= no
+# Profiling counters build (MACH_COUNTERS=1; see
+# 3p/gnumach/kern/counters.c). Read back via HOST_COUNTERS_INFO.
+GNUMACH_COUNTERS ?= no
 # Device drivers compiled into gnumach. Ideally set to "none" for the vm image
 # (virtio provides all needed devices); empty keeps all drivers.
 GNUMACH_DEVICE_DRIVERS ?= none
@@ -524,6 +527,7 @@ gnumach-kernel: fetch-3p ; $(MAKE) -C toolchain gnumach-kernel $(TOOLCHAIN_OVERL
 	GNUMACH_DIR=$(abspath $(GNUMACH_DIR)) \
 	GNUMACH_NCPUS=$(GNUMACH_NCPUS) \
 	GNUMACH_TICKLESS=$(GNUMACH_TICKLESS) \
+	GNUMACH_COUNTERS=$(GNUMACH_COUNTERS) \
 	GNUMACH_DEVICE_DRIVERS=$(GNUMACH_DEVICE_DRIVERS)
 gnumach-clean: ; $(RM) -r $(BUILD)/gnumach-kernel $(BUILD)/gnumach-kernel-src
 smp-kernel: fetch-3p ; $(MAKE) -C toolchain gnumach-kernel $(TOOLCHAIN_OVERLAY_ARG) \

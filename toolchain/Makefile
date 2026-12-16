@@ -32,6 +32,8 @@ GNUMACH_TICKLESS ?= no
 GNUMACH_TICKLESS_OPTION := $(if $(filter yes,$(GNUMACH_TICKLESS)),--enable-tickless)
 GNUMACH_DEVICE_DRIVERS ?=
 GNUMACH_DEVICE_DRIVERS_OPTION := $(if $(GNUMACH_DEVICE_DRIVERS),--enable-device-drivers=$(GNUMACH_DEVICE_DRIVERS))
+GNUMACH_COUNTERS ?= no
+GNUMACH_COUNTERS_OPTION := $(if $(filter yes,$(GNUMACH_COUNTERS)),--enable-counters)
 CFLAGS ?= -O2 -g -Wall
 
 SSH_PORT ?= 2222
@@ -225,7 +227,7 @@ gnumach-kernel: gnumach mig
 	    CC=$(PREFIX)/bin/x86_64-gnu-gcc MIG=$(PREFIX)/bin/mig \
 	    $(BUILD)/gnumach-kernel-src/configure --prefix=$(PREFIX) \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu \
-	        $(GNUMACH_NCPUS_OPTION) $(GNUMACH_TICKLESS_OPTION) $(GNUMACH_DEVICE_DRIVERS_OPTION) && \
+	        $(GNUMACH_NCPUS_OPTION) $(GNUMACH_TICKLESS_OPTION) $(GNUMACH_DEVICE_DRIVERS_OPTION) $(GNUMACH_COUNTERS_OPTION) && \
 	    PATH=$(PREFIX)/bin:$$PATH make -j$(NPROC)
 	@echo "=== gate: gnumach kernel ==="
 	grep -q '^CC = $(PREFIX)/bin/x86_64-gnu-gcc$$' $(BUILD)/gnumach-kernel/Makefile || { echo "gnumach-kernel: Makefile did not record the cross compiler" >&2; exit 1; }
