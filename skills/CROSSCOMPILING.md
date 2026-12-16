@@ -73,7 +73,8 @@ Semantics that matter:
   top-level Makefile forwards a set value to toolchain sub-makes.
 - Covered consumers: `hurd-servers`, `9pfs`, and all virtio drivers
   (`virtio-9p`, `virtio-balloon`, `virtio-blk`, `virtio-blk-static`,
-  `virtio-net`). For virtio, `HURD_INCLUDE` selects the MIG include dir;
+  `virtio-net`, `virtio-gpu`, `virtio-input`, `virtio-serial`,
+  `virtio-vsock`). For virtio, `HURD_INCLUDE` selects the MIG include dir;
   opt-in `VIRTIO_MSIX=1` builds use the shadow prefix and a private
   `$(BUILD)/virtio-msix` tree (see `toolchain/README.md`). Virtio
   targets are lockfile-serialized; run them sequentially. `overlay-headers`

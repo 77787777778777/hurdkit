@@ -61,7 +61,7 @@ GCC_VER      := 15.3.0
 	mig hurd hurd-headers libpciaccess libtrivfs libmachdev libirqhelp libuuid \
 	gpg-error gcrypt \
 	hurd-libstore parted storeio hurd-servers \
-	virtio-9p virtio-balloon virtio-blk virtio-net virtio-msix-tree 9pfs verify-vm \
+	virtio-9p virtio-balloon virtio-blk virtio-net virtio-gpu virtio-input virtio-serial virtio-vsock virtio-msix-tree 9pfs verify-vm \
 	clean tooldir 3p-pin glibc-rebuild glibc-build glibc-configure glibc-clean overlay-headers \
 	prefix-audit prefix-repair \
 	virtio-clean
@@ -1251,6 +1251,10 @@ endif
 
 $(eval $(call virtio_driver_target,9p,virtio-9p,$(VIRTIO_TREE_PREREQ) libtrivfs))
 $(eval $(call virtio_driver_target,balloon,virtio-balloon,$(VIRTIO_TREE_PREREQ)))
+$(eval $(call virtio_driver_target,gpu,virtio-gpu virtio-gpu-console.so,$(VIRTIO_TREE_PREREQ)))
+$(eval $(call virtio_driver_target,input,virtio-input virtio-input-console.so,$(VIRTIO_TREE_PREREQ)))
+$(eval $(call virtio_driver_target,serial,virtio-serial vser-client,$(VIRTIO_TREE_PREREQ)))
+$(eval $(call virtio_driver_target,vsock,virtio-vsock vvsock-client,$(VIRTIO_TREE_PREREQ)))
 $(eval $(call virtio_driver_target,blk,virtio-blk vblk-client,$(VIRTIO_TREE_PREREQ)))
 $(eval $(call virtio_driver_target,net,virtio-net vnet-client,$(VIRTIO_TREE_PREREQ)))
 

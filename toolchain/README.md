@@ -128,7 +128,8 @@ Known limits (by design — the overlay is opt-in):
   `libpciaccess`, `9pfs`, virtio, `hurd-servers`); use the host-local
   backend for overlay builds.
 - Virtio driver targets (`virtio-9p`, `virtio-balloon`, `virtio-blk`,
-  `virtio-net`, `virtio-blk-static`) are serialized with a lockfile
+  `virtio-net`, `virtio-gpu`, `virtio-input`, `virtio-serial`,
+  `virtio-vsock`, `virtio-blk-static`) are serialized with a lockfile
   (`$(VIRTIO_SRC_DIR).lock`): each runs `make clean` in the active tree
   and rebuilds every driver in one pass, so parallel goals would race.
   `make -j` still parallelizes inside each sub-make. Build them
