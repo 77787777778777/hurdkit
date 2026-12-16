@@ -33,7 +33,8 @@
  * rounds); a timeout return fails the shape immediately.
  *
  * Usage: rpc_bench [null_iters] [queued_iters] [handoff_iters]
- * Defaults: 100000 null, 8 queued (x2 batches), 10000 handoff.
+ *        rpc_bench snapshot   (absolute counters, for workload deltas)
+ * Defaults: 100000 null, 10000 queued, 10000 handoff.
  * Output: one JSON line per shape plus a counters line.
  */
 
@@ -467,6 +468,20 @@ bench_handoff(int iters)
 int
 main(int argc, char **argv)
 {
+    /* Snapshot mode: print absolute counters once, for
+     * before/after workload deltas around external activity. */
+    if (argc > 1 && strcmp(argv[1], "snapshot") == 0) {
+        struct rpc_bench_counters cur;
+        if (read_counters(&cur) != 0) {
+            printf("{\"phase\":\"rpc_bench_snapshot\",\"available\":false}\n");
+            return 1;
+        }
+        struct rpc_bench_counters zero;
+        memset(&zero, 0, sizeof(zero));
+        print_counter_delta("rpc_bench_snapshot", &zero, &cur);
+        return 0;
+    }
+
     int null_iters = argc > 1 ? atoi(argv[1]) : 100000;
     int queued_iters = argc > 2 ? atoi(argv[2]) : 10000;
     int handoff_iters = argc > 3 ? atoi(argv[3]) : 10000;
