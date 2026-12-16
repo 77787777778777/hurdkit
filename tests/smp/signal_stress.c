@@ -11,6 +11,10 @@
  *
  * Exits non-zero if any signal is lost, any thread fails to run, or any
  * thread receives the wrong number of signals.
+ *
+ * Hurd bugs: none known.  This is a generic delivery baseline; it
+ * passes on Linux and on Hurd (UP and SMP).  Hurd-specific signal
+ * wedges are covered by stress_wedges.c / glibc_stress.c instead.
  */
 
 #include <signal.h>

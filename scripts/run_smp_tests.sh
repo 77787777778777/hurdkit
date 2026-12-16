@@ -11,7 +11,9 @@
 # stress test, a per-CPU timer stress test, a concurrent file I/O stress
 # test, a shared file-descriptor I/O test, a thread create/join churn test,
 # a page permission change test (vm_protect), a Mach port right transfer
-# test (MOVE_SEND), and a CPU affinity / thread binding test.
+# test (MOVE_SEND), a CPU affinity / thread binding test, the
+# load-shaped glibc wedge reproducers, a glibc patch-set exercise,
+# and async-cancel / fork-in-critical checks.
 #
 # The guest boots from a throwaway overlay of the SMP kernel image, so the
 # staged image stays pristine. The overlay is created fresh each run; use
@@ -280,6 +282,10 @@ put_guest vm_protect_stress
 put_guest port_transfer_stress
 put_guest affinity_stress
 put_guest thread_churn
+put_guest stress_wedges
+put_guest glibc_stress
+put_guest check_async_cancel
+put_guest check_fork_crit
 
 guest_run() {
     timeout "$PHASE_TIMEOUT" ssh "${SSH_OPTS[@]}" root@"$SSH_HOST" "SMP_JSON=1 SMP_UP=$SMP_UP $*"
@@ -504,7 +510,22 @@ elif [[ "$SMP_UP" == "1" ]]; then
     echo "run-smp-tests: skipping affinity_stress (UP mode: needs >= 2 CPUs)"
 fi
 
-# --- Phase 26: serial-log sanity ---
+# --- Phase 27: load-shaped wedge reproducers ---
+# One subtest per claimed glibc wedge (see tests/smp/stress_wedges.c).
+# The harness PHASE_TIMEOUT is the watchdog; the binary's own watchdog
+# stays off (budget 0) since a sleeper thread perturbs delivery.
+run_phase "stress_wedges" "/tmp/stress_wedges" "all" "0"
+
+# --- Phase 28: glibc patch-set exercise ---
+# Cond-cancel, lock churn, signal churn, fork, thread churn, heap churn
+# (see tests/smp/glibc_stress.c).  Budget 0 disables its watchdog.
+run_phase "glibc_stress" "/tmp/glibc_stress" "0"
+
+# --- Phase 29: async-cancel and fork-in-critical checks ---
+run_phase "check_async_cancel" "/tmp/check_async_cancel"
+run_phase "check_fork_crit" "/tmp/check_fork_crit"
+
+# --- Phase 30: serial-log sanity ---
 # Grep the serial log for panics, fatal AP start failures, or stranded IRQs.
 echo "run-smp-tests: scanning serial log for SMP anomalies..."
 if grep -qiE 'panic|fatal|failed to start|stranded|wedge|deadlock' "$VT_QEMU_LOG" 2>/dev/null; then
@@ -526,7 +547,7 @@ local_overall=$([[ "$FAILED" -eq 0 ]] && echo true || echo false)
 # then slurp into a single phases array with jq --slurp.
 PHASES_FILE="${RESULTS_DIR}/phases.json"
 {
-    for phase in smp__bin_true pset_stress thread_stress lock_stress rwlock_stress cond_stress sem_stress exception_stress fork_exec_stress rpc_stress sock_stress dir_stress ipc_stress vm_stress mmap_stress signal_stress mach_signal_stress pipe_stress timer_stress file_stress fd_stress thread_churn vm_protect_stress port_transfer_stress affinity_stress; do
+    for phase in smp__bin_true pset_stress thread_stress lock_stress rwlock_stress cond_stress sem_stress exception_stress fork_exec_stress rpc_stress sock_stress dir_stress ipc_stress vm_stress mmap_stress signal_stress mach_signal_stress pipe_stress timer_stress file_stress fd_stress thread_churn vm_protect_stress port_transfer_stress affinity_stress stress_wedges glibc_stress check_async_cancel check_fork_crit; do
         pj="${RESULTS_DIR}/${phase}.json"
         if [[ -f "$pj" ]]; then
             pname="$phase"

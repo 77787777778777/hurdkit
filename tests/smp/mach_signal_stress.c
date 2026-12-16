@@ -37,6 +37,12 @@
  * Exits non-zero if a handler does not run on the receiver thread, a
  * handler runs only after its round's receive returned, mach_msg does
  * not return the round's message, or any thread fails to run.
+ *
+ * Hurd bugs: none confirmed.  This pins Hurd trap-delivery semantics
+ * (prompt handler, trap not aborted) that the hurdkit patches depend
+ * on: "hurd: recover stranded sigstate locks instead of wedging"
+ * (poll-before-lock reply, scan trylocks) assumes polls complete
+ * without blocking the signal thread.  No Linux analogue (Mach trap).
  */
 
 #include <mach/mach_types.h>
