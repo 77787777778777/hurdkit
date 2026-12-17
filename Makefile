@@ -129,9 +129,8 @@ endif
 GNUMACH_DIR   ?= 3p/gnumach
 # Number of CPUs configured in the gnumach kernel.
 GNUMACH_NCPUS ?= 1
-# Tickless gnumach build (requires GNUMACH_NCPUS=1, see
-# 3p/gnumach/kern/mach_clock.h).
-GNUMACH_TICKLESS ?= no
+# Tickless gnumach build.
+GNUMACH_TICKLESS ?= yes
 # Profiling counters build (MACH_COUNTERS=1; see
 # 3p/gnumach/kern/counters.c). Read back via HOST_COUNTERS_INFO.
 GNUMACH_COUNTERS ?= no

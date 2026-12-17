@@ -264,10 +264,6 @@ gnumach-kernel: gnumach mig
 	    ''|*[!0-9]*) echo "gnumach-kernel: GNUMACH_NCPUS must be a positive integer" >&2; exit 1 ;; \
 	esac; \
 	test "$(GNUMACH_NCPUS)" -ge 1 || { echo "gnumach-kernel: GNUMACH_NCPUS must be at least 1" >&2; exit 1; }
-	test "$(GNUMACH_TICKLESS)" != yes || test "$(GNUMACH_NCPUS)" -eq 1 || { \
-	    echo "gnumach-kernel: GNUMACH_TICKLESS=yes requires GNUMACH_NCPUS=1" >&2; \
-	    exit 1; \
-	}
 	rm -rf $(BUILD)/gnumach-kernel-src $(BUILD)/gnumach-kernel
 	cp -a $(GNUMACH_DIR) $(BUILD)/gnumach-kernel-src
 	cd $(BUILD)/gnumach-kernel-src && autoreconf -i
