@@ -31,7 +31,7 @@
 	hurd:@hurdkit \
 	parted:35909e6ae55fdfbde03c449a0ca170dda6bbbd3b \
 	9pfs:@hurdkit \
-	libpciaccess:cf38714fae0a46e4b5834942d2c6b3f331ab6b68 \
+	libpciaccess:e33aa5fd28f63b9842e36c1a8a954577eec042e3 \
 	libgcrypt:089ff0edf61ba829714a568778087eeac5b0df82 \
 	libgpg-error:39d7b85a7d69975f1dfec5a0add10b4d57dcfc9e
 
