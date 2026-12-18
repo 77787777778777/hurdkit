@@ -75,6 +75,10 @@ ROOT_PARTITION="${RELEASE_ROOT_PARTITION:-2}"
 # The superseded boot.d hook path, kept only so images released by an
 # older release_image.sh have it scrubbed (see the init patch below).
 BOOT_HOOK="/etc/boot.d/10-release-ssh-hostkeys"
+# Block size in bytes for the raw dd zero write to swap. Larger than the
+# 512-byte sector default to cut FUSE/nbdfuse per-block write overhead; the
+# offset/length alignment this requires is checked at the write site.
+ZERO_BLOCK_SIZE=4096
 
 log "checking required tools ..."
 for tool in qemu-img xz sha256sum partx debugfs e2fsck zerofree qemu-nbd nbdfuse; do
@@ -508,11 +512,25 @@ done
 # Zero the swap partition so no sensitive data survives in swap. dd writes
 # directly at the partition's byte offset (seek) for its full length (count)
 # through the nbdfuse raw view, so the zeroes land back in the qcow2.
+#
+# seek/count are in whole ZERO_BLOCK_SIZE blocks. An offset that is not a
+# multiple truncates in the division, so seek would land on the wrong byte
+# and zero whatever precedes the partition; a length that is not a multiple
+# would silently skip the final partial block. Both abort before any write,
+# and the EXIT trap then stops nbd and removes the temp files.
 if [[ -n "$SWAP_PARTITION" ]]; then
     swap_off="$(partition_offset "$RAW_IMG" "$SWAP_PARTITION")"
     swap_len="$(partition_length "$RAW_IMG" "$SWAP_PARTITION")"
+    if (( swap_off % ZERO_BLOCK_SIZE != 0 )); then
+        log_err "swap partition $SWAP_PARTITION offset $swap_off is not $ZERO_BLOCK_SIZE-byte aligned; cannot zero it with bs=$ZERO_BLOCK_SIZE"
+        exit 1
+    fi
+    if (( swap_len % ZERO_BLOCK_SIZE != 0 )); then
+        log_err "swap partition $SWAP_PARTITION length $swap_len is not a multiple of $ZERO_BLOCK_SIZE bytes; refusing to leave a partial block unzeroed"
+        exit 1
+    fi
     log "zeroing swap partition $SWAP_PARTITION (offset=$swap_off len=$swap_len) ..."
-    dd if=/dev/zero of="$RAW_IMG" bs=512 seek=$((swap_off / 512)) count=$((swap_len / 512)) status=none conv=notrunc
+    dd if=/dev/zero of="$RAW_IMG" bs="$ZERO_BLOCK_SIZE" seek=$((swap_off / ZERO_BLOCK_SIZE)) count=$((swap_len / ZERO_BLOCK_SIZE)) status=none conv=notrunc
 fi
 
 # All on-image modifications are complete. Stop the daemons gracefully

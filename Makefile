@@ -166,7 +166,8 @@ HURD_OVERLAY_DIR      := $(TMP_DIR)/vm-overlay
 # Hurd servers/translators to ship in the vm overlay (subdirs of 3p/hurd).
 # Must mirror toolchain/Makefile's HURD_SERVERS_SUBDIRS default.
 # XXX: console-client
-HURD_SERVERS_SUBDIRS  := auth proc exec term ext2fs tmpfs fatfs \
+HURD_SERVERS_SUBDIRS  := auth proc exec startup mach-defpager term \
+	ext2fs tmpfs fatfs pci-arbiter \
 	storeio pfinet console init devnode pflocal boot \
 	hostmux usermux shutdown rtc \
 	eth-multiplexer
@@ -881,6 +882,12 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
 	# it as /hurd/ext2fs).
 	cp $(BUILD)/hurd-servers/ext2fs/ext2fs.static $(HURD_OVERLAY_DIR)/hurd/ext2fs.static
 	chmod 755 $(HURD_OVERLAY_DIR)/hurd/ext2fs.static
+	# GRUB boots pci-arbiter directly as a multiboot module from
+	# /hurd/pci-arbiter.static, so publish the rebuilt static binary under
+	# that name too (the overlay loop installs the same file as
+	# /hurd/pci-arbiter).
+	cp $(BUILD)/hurd-servers/pci-arbiter/pci-arbiter.static $(HURD_OVERLAY_DIR)/hurd/pci-arbiter.static
+	chmod 755 $(HURD_OVERLAY_DIR)/hurd/pci-arbiter.static
 	# libpipe.so.0.3: pflocal (and fifo) shipped dynamic above bind the
 	# system libpipe.  The hurdkit libpipe changed struct pq/packet
 	# layout (cached readable totals, packet back-pointer), so the new

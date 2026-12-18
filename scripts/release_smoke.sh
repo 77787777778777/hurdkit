@@ -49,7 +49,7 @@ else
     QEMU_ACCEL=(-cpu max)
 fi
 
-MEM_MB="${SMOKE_MEM_MB:-256}"
+MEM_MB="${SMOKE_MEM_MB:-2048}"
 SSH_PORT="${SMOKE_SSH_PORT:-2222}"
 SSH_BASE_OPTS=(
     -o StrictHostKeyChecking=no
@@ -159,14 +159,14 @@ launch_qemu() {
     log "launching QEMU (mem=${MEM_MB}M, ssh port=$SSH_PORT)"
     qemu-system-x86_64 \
         "${QEMU_ACCEL[@]}" \
-        -smp 2 \
+        -smp 1 \
         -m "${MEM_MB}M" \
-        -drive "file=$OVERLAY,if=none,id=hd0,cache=writeback" \
-        -device "virtio-blk-pci,drive=hd0,disable-legacy=off" \
+        -drive "file=$OVERLAY,if=none,id=hd0,format=qcow2,cache=writeback" \
+        -device "virtio-blk-pci,drive=hd0,disable-legacy=off,addr=0x5" \
         -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
-        -device "virtio-net-pci,netdev=net0,disable-legacy=off" \
+        -device "virtio-net-pci,netdev=net0,disable-legacy=off,addr=0x6" \
         -fsdev "local,id=hostshare,path=$HOSTSHARE_PATH,security_model=none" \
-        -device "virtio-9p-pci,fsdev=hostshare,mount_tag=hostshare,disable-legacy=off" \
+        -device "virtio-9p-pci,fsdev=hostshare,mount_tag=hostshare,disable-legacy=off,addr=0x9" \
         -nographic \
         -pidfile "$TMP_DIR/qemu.pid" \
         > "$log" 2>&1 &
@@ -201,6 +201,9 @@ if ! ssh_password 'true'; then
 fi
 log "phase 1: password login confirmed"
 
+# Authorize the generated key, then turn off root password login the
+# way a user would: edit the sshd drop-in that enabled password login
+# so only public-key root logins are accepted.
 timeout 120 sshpass -f "$TMP_DIR/password" ssh "${SSH_BASE_OPTS[@]}" \
     -o PreferredAuthentications=password \
     -o PasswordAuthentication=yes \
@@ -208,10 +211,11 @@ timeout 120 sshpass -f "$TMP_DIR/password" ssh "${SSH_BASE_OPTS[@]}" \
     settrans -c /mnt /hurd/9pfs /dev/virtio-9p0 &&
     ssh-keygen -t ecdsa -b 384 -f /mnt/id_rsa -N "" &&
     cat /mnt/id_rsa.pub >> /root/.ssh/authorized_keys &&
-    sed -i '"'"'s/^#*PermitRootLogin.*/PermitRootLogin prohibit-password/'"'"' /etc/ssh/sshd_config &&
-    grep -q '"'"'^PermitRootLogin'"'"' /etc/ssh/sshd_config || echo '"'"'PermitRootLogin prohibit-password'"'"' >> /etc/ssh/sshd_config &&
-    syncfs -s &&
-    poweroff' >"$TMP_DIR/phase1.out" 2>"$TMP_DIR/phase1.err" || true
+    sed -i "s/^PermitRootLogin .*/PermitRootLogin prohibit-password/" /etc/ssh/sshd_config.d/10-local.conf &&
+    sed -i "s/^PasswordAuthentication .*/PasswordAuthentication no/" /etc/ssh/sshd_config.d/10-local.conf &&
+    grep -q "^PermitRootLogin prohibit-password" /etc/ssh/sshd_config.d/10-local.conf &&
+    grep -q "^PasswordAuthentication no" /etc/ssh/sshd_config.d/10-local.conf &&
+    (syncfs -s; poweroff)' >"$TMP_DIR/phase1.out" 2>"$TMP_DIR/phase1.err" || true
 
 if ! wait_poweroff; then
     log "phase 1: guest did not power off in time"
@@ -246,12 +250,22 @@ if ! ssh_key 'true'; then
 fi
 log "phase 2: key-based login confirmed"
 
-# Confirm root password login is now disabled.
+# Confirm root password login is now disabled. Limit to one password
+# prompt and require an authentication denial, so a dropped connection
+# cannot be mistaken for a rejected password.
 if timeout 30 sshpass -f "$TMP_DIR/password" ssh "${SSH_BASE_OPTS[@]}" \
     -o PreferredAuthentications=password \
     -o PasswordAuthentication=yes \
-    true >/dev/null 2>&1; then
+    -o NumberOfPasswordPrompts=1 \
+    true >"$TMP_DIR/password.out" 2>"$TMP_DIR/password.err"; then
     log "phase 2: root password login unexpectedly succeeded"
+    exit 1
+fi
+if ! grep -q 'Permission denied' "$TMP_DIR/password.err"; then
+    log "phase 2: root password login failed without an authentication denial"
+    cat "$TMP_DIR/password.out" >&2
+    cat "$TMP_DIR/password.err" >&2
+    cat "$TMP_DIR/qemu-phase2.log" >&2
     exit 1
 fi
 log "phase 2: root password login correctly rejected"
@@ -259,7 +273,7 @@ log "phase 2: root password login correctly rejected"
 timeout 60 ssh -i "$SSH_KEY" "${SSH_BASE_OPTS[@]}" \
     -o PreferredAuthentications=publickey \
     -o PubkeyAuthentication=yes \
-    'ps aux && echo OK && syncfs -s && poweroff' >"$TMP_DIR/phase2.out" 2>"$TMP_DIR/phase2.err" || true
+    'ps aux && echo OK' >"$TMP_DIR/phase2.out" 2>"$TMP_DIR/phase2.err" || true
 
 if ! grep -q 'OK' "$TMP_DIR/phase2.out"; then
     log "phase 2: ssh command did not confirm OK"
@@ -270,8 +284,17 @@ if ! grep -q 'OK' "$TMP_DIR/phase2.out"; then
 fi
 log "phase 2: remote command confirmed OK"
 
+# Power off on a separate connection so shutdown cannot tear down the
+# connection carrying the OK output before it is flushed.
+timeout 30 ssh -i "$SSH_KEY" "${SSH_BASE_OPTS[@]}" \
+    -o PreferredAuthentications=publickey \
+    -o PubkeyAuthentication=yes \
+    '(syncfs -s; poweroff)' >"$TMP_DIR/phase2-poweroff.out" 2>"$TMP_DIR/phase2-poweroff.err" || true
+
 if ! wait_poweroff; then
     log "phase 2: guest did not power off in time"
+    cat "$TMP_DIR/phase2-poweroff.out" >&2
+    cat "$TMP_DIR/phase2-poweroff.err" >&2
     cat "$TMP_DIR/qemu-phase2.log" >&2
     exit 1
 fi

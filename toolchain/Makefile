@@ -13,6 +13,11 @@ REPO_ROOT := $(abspath ..)
 # both the environment and the command line.  The docker backend
 # below ignores this and always uses ~/opt/x86_64-gnu.
 PREFIX    ?= $(HOME)/opt/x86_64-gnu
+# Runtime libexec directory inside the guest root filesystem.  The cross
+# prefix is a host install path; programs such as startup and init embed
+# configure's libexecdir (console-run, runsystem), so configure must use
+# the guest path.
+HURD_LIBEXECDIR ?= /usr/libexec
 # Per-checkout build/output dirs under the repo root (see the top-level
 # Makefile): a shared ~/work dir lets concurrent checkouts rm -rf each
 # other's trees mid-build. PREFIX stays shared on purpose: it holds the
@@ -1002,6 +1007,7 @@ hurd-servers: hurd mig parted
 	CFLAGS="$(CFLAGS)" \
 	$(BUILD)/hurd-servers-src/configure \
 	        --host=x86_64-gnu --build=x86_64-pc-linux-gnu --prefix=$(PREFIX) \
+	        --libexecdir=$(HURD_LIBEXECDIR) \
 	        --with-parted --without-libtirpc --without-libdaemon \
 	        --without-rump --without-acpica --without-libcrypt --disable-profile && \
 	    sed -e 's/MASTER_HURD_VERSION/"$(shell sed -n "s/^package-version := //p" $(BUILD)/hurd-servers/config.make)"/' \
@@ -1020,6 +1026,7 @@ hurd-servers: hurd mig parted
 	    PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C libdiskfs -j$(NPROC) && \
 	    PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C libhurdbugaddr -j$(NPROC) && \
 	    PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C libtrivfs -j$(NPROC) && \
+	    PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C libmachdev -j$(NPROC) && \
 	    PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C libirqhelp -j$(NPROC) && \
 	    PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C libbpf -j$(NPROC) && \
 	    PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C libftpconn -j$(NPROC) && \
@@ -1031,6 +1038,13 @@ hurd-servers: hurd mig parted
 	            # LDLIBS below would drop storeio's Makefile default). \
 	            PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C $$d \
 	                LDLIBS="-lpthread -lhurduser -lmachuser -lparted -luuid -ldl" -j$(NPROC) || exit 1; \
+	        elif [ "$$d" = pci-arbiter ]; then \
+	            # pci-arbiter's Makefile defaults LDLIBS to -lpthread plus \
+	            # libpciaccess_LIBS; the command-line LDLIBS override below \
+	            # must carry libpciaccess explicitly or both its dynamic and \
+	            # static links fail. \
+	            PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C $$d \
+	                LDLIBS="-lpthread -lhurduser -lmachuser -lpciaccess" -j$(NPROC) || exit 1; \
 	        else \
 	            PATH=$(PREFIX)/bin:$$PATH CFLAGS="$(CFLAGS)" make -C $$d LDLIBS="-lpthread -lhurduser -lmachuser" -j$(NPROC) || exit 1; \
 	        fi; \
@@ -1044,6 +1058,10 @@ hurd-servers: hurd mig parted
 	$(PREFIX)/bin/x86_64-gnu-nm $(BUILD)/hurd-servers/ext2fs/ext2fs.static | \
 	    grep -q store_part_open && \
 	    echo "gate: ext2fs.static carries the parted partition store"
+	grep -q '^libexecdir = $(HURD_LIBEXECDIR)$$' $(BUILD)/hurd-servers/config.make && \
+	LC_ALL=C grep -aq '$(HURD_LIBEXECDIR)/console-run' $(BUILD)/hurd-servers/startup/startup && \
+	LC_ALL=C grep -aq '$(HURD_LIBEXECDIR)/runsystem' $(BUILD)/hurd-servers/init/init && \
+	echo "gate: Hurd runtime libexecdir is $(HURD_LIBEXECDIR)"
 
 # 9pfs calls two RPC stubs directly: exec_exec_paths (file-exec-paths.c,
 # from libhurduser) and mach_port_move_member (io-reauthenticate.c, from
@@ -1193,7 +1211,8 @@ VIRTIO_MAKEFLAGS = \
 # Must mirror the top-level Makefile's HURD_SERVERS_SUBDIRS default.
 # Excludes daemons and trans, which use makemode := servers (multiple
 # binaries per dir) and don't fit the single-binary-per-dir loop.
-HURD_SERVERS_SUBDIRS ?= auth proc exec term ext2fs tmpfs fatfs \
+HURD_SERVERS_SUBDIRS ?= auth proc exec startup mach-defpager term \
+	ext2fs tmpfs fatfs pci-arbiter \
 	storeio pfinet console init devnode pflocal boot \
 	hostmux usermux ftpfs shutdown rtc \
 	eth-multiplexer
