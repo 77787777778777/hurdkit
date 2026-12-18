@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # Master a distributable release image from a provisioned Hurd VM image.
 #
-#   release_image.sh <vm.qcow2> <out.img.xz> [version]
+#   release_image.sh <vm.qcow2> <out.qcow2.xz> [version]
 #
 # Pipeline (the input image is only ever read, never modified):
 #   1. qemu-img convert the qcow2 (resolving its backing chain into a
-#      standalone file) to a temporary raw image.
-#   2. Scrub per-installation identity from the raw copy with debugfs:
-#      SSH host keys, every account's authorized_keys, the dbus machine
-#      id and the per-user provisioning artefacts. The freed blocks are
-#      zeroed by zerofree in step 3, so the key material does not
-#      survive in slack space either.
-#   3. zerofree every ext2/ext3/ext4 partition, zeroing all free blocks
-#      so the raw image compresses well and no deleted data leaks.
-#   4. xz-compress the raw image to the output path (written to a
+#      standalone working qcow2).
+#   2. Serve the working qcow2 read-write through qemu-nbd + nbdfuse,
+#      exposing it as a plain raw file. debugfs scrubs per-installation
+#      identity (SSH host keys, authorized_keys, dbus machine id, ...)
+#      and patches /etc/init.d/ssh for first-boot host key generation.
+#   3. e2fsck repairs filesystem metadata, then zerofree zeros every
+#      ext partition's free blocks so deleted data does not leak.
+#   4. qemu-nbd is stopped gracefully (flushing its write cache) and
+#      the qcow2 is synced.
+#   5. xz-compress the qcow2 directly to the output path (written to a
 #      temporary file and renamed into place, so a failed run never
 #      leaves a truncated release behind) and record its SHA-256 in a
-#      .sha256 sidecar next to it.
+#      .sha256 sidecar next to it. The qcow2 is kept alongside the .xz.
 #
 # SSH host keys are deleted, and a Debian sshd "not to be run" marker
 # (which would suppress sshd entirely) is removed if present. Because
@@ -40,17 +41,19 @@
 #               for a few percent on an already-zeroed image)
 #   RELEASE_ROOT_PARTITION  partition number of the root filesystem,
 #                             overriding auto-detection (default: probe)
-#   KEEP_RAW=1  keep the scrubbed raw image beside the .xz file as
-#               <out>.img (e.g. hurdkit-release.img.xz -> .img)
-#               instead of deleting the temporary raw image
 #
-# Tools required (no root, no loop device, no FUSE): qemu-img, xz,
-# sha256sum, partx (util-linux), debugfs/e2fsck (e2fsprogs) and zerofree.
+# The modified qcow2 is always kept alongside the .xz (the .xz name minus
+# its .xz suffix, so <out.qcow2.xz> ships with a <out.qcow2> beside it).
+#
+# Tools required (no root, no loop device): qemu-img, qemu-nbd,
+# nbdfuse, xz, sha256sum, partx (util-linux), debugfs/e2fsck
+# (e2fsprogs) and zerofree.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/partition.sh"
+source "$SCRIPT_DIR/nbd_image.sh"
 
 # Every log line carries a timestamp: a release run takes minutes
 # (convert, zerofree, xz), and correlating a failure with the step
@@ -63,23 +66,24 @@ log_err() {
     printf '%s release-image: %s\n' "$(date '+%H:%M:%S')" "$*" >&2
 }
 
-SRC_IMG="${1:?Usage: $0 <vm.qcow2> <out.img.xz> [version]}"
-OUT_XZ="${2:?Usage: $0 <vm.qcow2> <out.img.xz> [version]}"
+SRC_IMG="${1:?Usage: $0 <vm.qcow2> <out.qcow2.xz> [version]}"
+OUT_XZ="${2:?Usage: $0 <vm.qcow2> <out.qcow2.xz> [version]}"
 VERSION="${3:-}"
 
 XZ_PRESET="${XZ_PRESET:--6e}"
-KEEP_RAW="${KEEP_RAW:-0}"
 ROOT_PARTITION="${RELEASE_ROOT_PARTITION:-2}"
 # The superseded boot.d hook path, kept only so images released by an
 # older release_image.sh have it scrubbed (see the init patch below).
 BOOT_HOOK="/etc/boot.d/10-release-ssh-hostkeys"
 
-for tool in qemu-img xz sha256sum partx debugfs e2fsck zerofree; do
+log "checking required tools ..."
+for tool in qemu-img xz sha256sum partx debugfs e2fsck zerofree qemu-nbd nbdfuse; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         log_err "$tool is required"
         exit 1
     fi
 done
+log "all required tools present"
 
 if [[ ! -f "$SRC_IMG" ]]; then
     log_err "source image not found: $SRC_IMG"
@@ -104,21 +108,39 @@ OUT_TMP="$OUT_DIR/.release.tmp.xz.$$"
 # fsck logs) stay in TMPDIR.
 WORK_TMP="$OUT_DIR/.release-work.$$"
 TMP_DIR="$(mktemp -d)"
-RAW_IMG="$WORK_TMP/release.raw"
 cleanup() {
+    # Stop daemons if they are still running (e.g. on failure before the
+    # normal teardown above). SIGTERM lets qemu-nbd flush its cache.
+    nbd_stop_daemon "${NBD_QEMU_NBD_PID:-}" 2>/dev/null || true
+    nbd_stop_daemon "${NBD_NBDFUSE_PID:-}" 2>/dev/null || true
+    nbd_unmount_file "${RAW_FILE:-}" 2>/dev/null || true
     rm -f "$OUT_TMP"
-    rm -rf "$WORK_TMP" "$TMP_DIR"
+    rm -rf "$WORK_TMP" "$TMP_DIR" "$RUN_DIR" "$LOG_DIR"
 }
 trap cleanup EXIT
 
-# 1. Flatten the qcow2 chain into one standalone raw image. convert
+# 1. Flatten the qcow2 chain into a standalone working qcow2. convert
 # reads the whole backing chain, so the release stays valid when the
-# chain it came from is rebuilt or deleted. -S 1M makes unallocated
-# qcow2 clusters sparse holes in the raw file instead of written
-# zeros: identical bytes, a fraction of the writes.
-log "converting $SRC_IMG to raw ..."
+# chain it came from is rebuilt or deleted. The working qcow2 is then
+# served read-write through qemu-nbd + nbdfuse so all scrubbing,
+# repair and zerofree writes land back in the qcow2.
+log "flattening $SRC_IMG to working qcow2 ..."
 mkdir -p "$WORK_TMP"
-qemu-img convert -O raw -S 1M "$SRC_IMG" "$RAW_IMG"
+WORK_QCOW="$WORK_TMP/release.qcow2"
+qemu-img convert -O qcow2 "$SRC_IMG" "$WORK_QCOW"
+
+# Serve the working qcow2 read-write through qemu-nbd and expose it as
+# a plain raw file via nbdfuse. debugfs/e2fsck/zerofree then open the
+# partition at its byte offset inside that raw file; writes flow back
+# through the chain into the qcow2.
+RUN_DIR="$(mktemp -d)"
+LOG_DIR="$(mktemp -d)"
+SOCKET="$RUN_DIR/nbd.sock"
+RAW_FILE="$RUN_DIR/disk.raw"
+log "starting qemu-nbd + nbdfuse on $WORK_QCOW ..."
+nbd_start "$WORK_QCOW" "$(nbd_image_format "$WORK_QCOW")" "$SOCKET" "$RAW_FILE" "$LOG_DIR"
+# RAW_IMG now refers to the nbdfuse-exposed raw view of the qcow2.
+RAW_IMG="$RAW_FILE"
 
 # Partition numbers present in the image (partx prints one row per
 # partition; NR is the first column).
@@ -127,6 +149,7 @@ if [[ -z "$PART_NUMBERS" ]]; then
     log_err "no partitions found in $SRC_IMG"
     exit 1
 fi
+log "partitions found: $PART_NUMBERS"
 
 # dump_probe <guest-path> <local-out>: dump a guest file, succeeding
 # only when debugfs actually wrote a non-empty file. debugfs exits 0
@@ -165,6 +188,28 @@ else
         exit 1
     fi
     log "root filesystem is partition $ROOT_PARTITION"
+fi
+
+# The swap partition is detected by its partition type (0x82, Linux swap)
+# read from the partition table via partx. RELEASE_SWAP_PARTITION overrides
+# detection.
+find_swap_partition() {
+    local n type
+    for n in $PART_NUMBERS; do
+        [[ "$n" == "$ROOT_PARTITION" ]] && continue
+        type="$(partx -g -n "$n" -o TYPE "$RAW_IMG" 2>/dev/null | tail -n 1 | tr -d ' \t')"
+        if [[ "$type" == "0x82" ]]; then
+            printf '%s\n' "$n"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [[ -n "${RELEASE_SWAP_PARTITION:-}" ]]; then
+    SWAP_PARTITION="$RELEASE_SWAP_PARTITION"
+elif ! SWAP_PARTITION="$(find_swap_partition)"; then
+    SWAP_PARTITION=""
 fi
 
 if ! ROOT_TARGET="$(partition_target "$RAW_IMG" "$ROOT_PARTITION")"; then
@@ -459,33 +504,50 @@ for n in $PART_NUMBERS; do
         exit 1
     }
 done
-sync "$RAW_IMG"
+
+# Zero the swap partition so no sensitive data survives in swap. dd writes
+# directly at the partition's byte offset (seek) for its full length (count)
+# through the nbdfuse raw view, so the zeroes land back in the qcow2.
+if [[ -n "$SWAP_PARTITION" ]]; then
+    swap_off="$(partition_offset "$RAW_IMG" "$SWAP_PARTITION")"
+    swap_len="$(partition_length "$RAW_IMG" "$SWAP_PARTITION")"
+    log "zeroing swap partition $SWAP_PARTITION (offset=$swap_off len=$swap_len) ..."
+    dd if=/dev/zero of="$RAW_IMG" bs=512 seek=$((swap_off / 512)) count=$((swap_len / 512)) status=none conv=notrunc
+fi
+
+# All on-image modifications are complete. Stop the daemons gracefully
+# (SIGTERM first so qemu-nbd flushes its write cache into the qcow2),
+# then sync the qcow2 file so xz reads the final on-disk contents.
+log "stopping qemu-nbd + nbdfuse and syncing $WORK_QCOW ..."
+nbd_stop_daemon "$NBD_NBDFUSE_PID"
+nbd_stop_daemon "$NBD_QEMU_NBD_PID"
+nbd_unmount_file "$RAW_FILE"
+sync "$WORK_QCOW"
 
 # 4. Compress and checksum. The .xz is written to a temporary name
 # beside the destination and renamed into place, so a failed or
 # interrupted run never leaves a truncated release at the final path.
-log "compressing to $OUT_XZ (xz $XZ_PRESET) ..."
+log "compressing $WORK_QCOW to $OUT_XZ (xz $XZ_PRESET) ..."
 # shellcheck disable=SC2086 # XZ_PRESET is a word list by design (-6e, -9e, ...)
-xz -f $XZ_PRESET -c "$RAW_IMG" > "$OUT_TMP"
+xz -f $XZ_PRESET -c "$WORK_QCOW" > "$OUT_TMP"
 mv -f "$OUT_TMP" "$OUT_XZ"
 
 # The checksum sidecar lets a downloader verify the release without
 # decompressing it; it is written after the rename, from the final
 # file, and also renamed into place.
+log "writing sha256 sidecar ..."
 SHA_TMP="$OUT_XZ.sha256.tmp.$$"
 ( cd "$OUT_DIR" && sha256sum "$(basename "$OUT_XZ")" ) > "$SHA_TMP"
 mv -f "$SHA_TMP" "$OUT_XZ.sha256"
 
-# Relocation advice: the released image boots from a raw file, so the
-# file a user copies is the decompressed .img, not the .xz.
+# Relocation advice: the released image boots from the qcow2 directly,
+# so the file a user copies is the decompressed .qcow2, not a raw .img.
 log "wrote $OUT_XZ"
 log "sha256: $OUT_XZ.sha256"
 if [[ -n "$VERSION" ]]; then
     log "version $VERSION"
 fi
-if [[ "$KEEP_RAW" == "1" ]]; then
-    # <out>.img.xz -> <out>.img: stripping only the .xz suffix keeps
-    # the name paired with its .sha256 sidecar.
-    cp "$RAW_IMG" "${OUT_XZ%.xz}.img"
-    log "kept scrubbed raw copy at ${OUT_XZ%.xz}.img"
-fi
+# Keep the modified qcow2 alongside the release .xz so the qcow2 can be
+# booted or inspected directly. WORK_TMP is cleaned up by the EXIT trap.
+mv "$WORK_QCOW" "${OUT_XZ%.xz}"
+log "kept qcow2 copy at ${OUT_XZ%.xz}"

@@ -940,11 +940,11 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
 # result. The released image regenerates its SSH host keys on first
 # boot (patched into /etc/init.d/ssh). Override the output with
 # RELEASE_OUT, e.g.:
-#   make release-image RELEASE_OUT=img/hurdkit-release-1.0.img.xz
+#   make release-image RELEASE_OUT=img/hurdkit-release-1.0.qcow2.xz
 # RELEASE_IMG is used as-is, not rebuilt: build it first with
 # "make hurd-vm-image" (or any provisioned image) when needed.
 RELEASE_IMG ?= $(HURD_VM_IMG)
-RELEASE_OUT ?= $(IMG_DIR)/hurdkit-release.img.xz
+RELEASE_OUT ?= $(IMG_DIR)/hurdkit-release.qcow2.xz
 release-image: scripts/release_image.sh scripts/partition.sh
 	@$(MKDIR_P) $(IMG_DIR)
 	@$(LOCK) $(LOCK_FILE) bash scripts/release_image.sh $(abspath $(RELEASE_IMG)) $(abspath $(RELEASE_OUT)) $(VERSION)

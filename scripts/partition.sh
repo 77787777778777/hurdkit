@@ -37,6 +37,26 @@ partition_offset() {
     echo $(( start * 512 ))
 }
 
+# partition_length <raw-image> <partition-number>
+#
+# Print the length of the partition in bytes. Fails (status 1, nothing
+# printed) when the image has no partition table or no partition with that
+# number. Derived from partx sector count multiplied by the sector size.
+partition_length() {
+   local image="$1" number="$2" sectors
+   if [[ ! "$number" =~ ^[1-9][0-9]*$ ]]; then
+       echo "Invalid partition number: $number (must be a positive integer)" >&2
+       return 1
+   fi
+   if ! sectors="$(partx -g -n "$number" -o SECTORS "$image" 2>/dev/null | tail -n 1)" || [[ -z "$sectors" ]]; then
+       return 1
+   fi
+   if [[ ! "$sectors" =~ ^[0-9]+$ ]]; then
+       return 1
+   fi
+   echo $(( sectors * 512 ))
+}
+
 # partition_target <raw-image> <partition-number>
 #
 # Print the name under which the e2fsprogs tools open the partition:

@@ -50,7 +50,7 @@ The 3p source checkouts (`mig`, `gnumach`, `glibc`, `hurd`, `9pfs`, `libpciacces
 | `make run` | Boot from an overlay of the raw base; log in with the root password |
 | `make ssh` / `make ssh-peon` | SSH into the running VM (port 2222) |
 | `make toolchain` | Build the x86_64-gnu cross toolchain |
-| `make release-image` | Master a distributable release from `img/hurd.vm.qcow2`: convert to raw, scrub SSH host keys/authorized_keys/machine ids, zerofree every ext partition, xz-compress to `img/hurdkit-release.img.xz` (+ `.sha256`). The released image generates fresh SSH host keys on first boot. Override with `RELEASE_IMG=` / `RELEASE_OUT=` |
+| `make release-image` | Master a distributable release from `img/hurd.vm.qcow2`: convert to raw, scrub SSH host keys/authorized_keys/machine ids, zerofree every ext partition, xz-compress to `img/hurdkit-release.qcow2.xz` (+ `.sha256`). The released image generates fresh SSH host keys on first boot. Override with `RELEASE_IMG=` / `RELEASE_OUT=` |
 | `make toolchain-docker` | Same via Docker |
 | `make fetch-3p` | Clone missing 3p source checkouts |
 | `make clean` / `make distclean` | Remove temporaries / all generated files |
@@ -59,7 +59,7 @@ The 3p source checkouts (`mig`, `gnumach`, `glibc`, `hurd`, `9pfs`, `libpciacces
 
 ```sh
 make hurd-vm-image              # the image to master from (img/hurd.vm.qcow2)
-make release-image              # -> img/hurdkit-release.img.xz (+ .sha256)
+make release-image              # -> img/hurdkit-release.qcow2.xz (+ .sha256)
 RELEASE_IMG=img/hurd.packages.qcow2 make release-image
 ```
 
@@ -84,9 +84,8 @@ local VM, but change both passwords on first boot and do not expose
 the image directly to an untrusted network. To use the release:
 
 ```sh
-xz -dc img/hurdkit-release.img.xz > hurd.img
-qemu-img convert -f raw -O qcow2 hurd.img hurd.qcow2   # or boot the .img directly
-(cd img && sha256sum -c hurdkit-release.img.xz.sha256)  # verify before decompressing
+xz -dc img/hurdkit-release.qcow2.xz > hurd.qcow2
+(cd img && sha256sum -c hurdkit-release.qcow2.xz.sha256)  # verify before decompressing
 ```
 
 ## The image pipeline
