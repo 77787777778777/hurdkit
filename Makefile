@@ -816,6 +816,26 @@ endif
 # cannot drift from the copy loop below.
 SHIPPED_LIB_PREREQS := $(foreach pair,$(SHIPPED_LIB_DIRS),$(wildcard $(subst =,/lib/,$(pair))*))
 
+# glibc shared libraries matching the cross-built toolchain (glibc 2.44).
+# The packages image's glibc is the same upstream release, but shipping
+# our build keeps libc/libpthread in sync with our static servers and
+# exercises the hurdkit glibc patches in dynamic binaries.  The dynamic
+# loader is deliberately NOT shipped: the cross-built ld-x86-64.so.1 has
+# the host prefix baked in as its default library search path.
+GLIBC_SHIPPED_LIBS := \
+	libc.so.0.3 \
+	libc_malloc_debug.so.0 \
+	libpthread.so.0.3 \
+	libhurduser.so.0.3 \
+	libmachuser.so.1 \
+	libm.so.6 \
+	libdl.so.2 \
+	librt.so.1 \
+	libanl.so.1 \
+	libresolv.so.2 \
+	libBrokenLocale.so.1
+GLIBC_SHIPPED_PREREQS := $(addprefix $(PREFIX)/lib/,$(GLIBC_SHIPPED_LIBS))
+
 $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py \
         $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp \
         $(BUILD)/hurd-servers/libpipe/libpipe.so.0.3 \
@@ -823,7 +843,7 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
         $(VIRTIO_NET_BIN) $(VIRTIO_9P_BIN) \
         $(BUILD)/hurd/storeio/storeio.static \
         3p/9pfs/9pfs cfg/grub.cfg cfg/network/interfaces $(HURD_SOURCES) Makefile \
-        $(SHIPPED_LIB_PREREQS)
+        $(SHIPPED_LIB_PREREQS) $(GLIBC_SHIPPED_PREREQS)
 	rm -rf $(HURD_OVERLAY_DIR)
 	$(MKDIR_P) $(HURD_OVERLAY_DIR)/hurd
 	# Hurd servers/translators from the out-of-tree build tree.
@@ -872,6 +892,11 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
 	$(MKDIR_P) $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu
 	cp $(BUILD)/hurd-servers/libpipe/libpipe.so.0.3 $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/libpipe.so.0.3 || exit 1; \
 	chmod 755 $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/libpipe.so.0.3
+	# glibc shared libraries from the matched 2.44 cross build.
+	for _lib in $(GLIBC_SHIPPED_LIBS); do \
+	    cp $(PREFIX)/lib/$$_lib $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/$$_lib || exit 1; \
+	    chmod 755 $(HURD_OVERLAY_DIR)/usr/lib/x86_64-gnu/$$_lib; \
+	done
 	# Ship the hurdkit builds in SHIPPED_LIB_DIRS (see its definition):
 	# the packages image's versions predate the MSI-X symbols, and
 	# lazy PLT resolution wedges the driver on a missing symbol.

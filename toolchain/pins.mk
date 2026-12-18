@@ -20,7 +20,7 @@
 # mig, glibc, gnumach and hurd are pinned to branches instead of hashes
 # ("repo:@branch"): each pin checkout tracks that branch, so an upstream push
 # moves the build forward with it. glibc's hurdkit branch carries the local
-# sigstate-lock recovery patches on top of the glibc-2.42 release.
+# sigstate-lock recovery patches on top of the glibc-2.44 release.
 # libpciaccess is pinned to a hash: its hurdkit branch (MSI-X capability
 # parsing on top of the Hurd-backend compile fix) exists only locally and
 # cannot be fetched from origin, so a branch pin would fail on a fresh clone.

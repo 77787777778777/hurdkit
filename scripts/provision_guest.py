@@ -707,6 +707,21 @@ def pack_overlay(overlay_dir, kernel_binary):
         info.uname = info.gname = "root"
         return info
 
+    # Only files and symlinks are packed, not directory entries: the
+    # guest extracts with --unlink-first so that live mapped shared
+    # libraries are replaced rather than truncated, and tar fails when
+    # unlink-first tries to unlink an existing non-empty directory
+    # ("Cannot unlink: Directory not empty").  The overlay targets
+    # directories that already exist in the image; missing parents are
+    # created by tar for the member paths.
+    def add_tree(tar, directory, arcname):
+        for entry in sorted(os.scandir(directory), key=lambda e: e.name):
+            name = os.path.join(arcname, entry.name)
+            if entry.is_dir(follow_symlinks=False):
+                add_tree(tar, entry.path, name)
+            else:
+                tar.add(entry.path, arcname=name, recursive=False, filter=root_owned)
+
     boot_kernel = STOCK_KERNEL.lstrip("/")
     ships_kernel = False
     with tarfile.open(tarball, "w:gz") as tar:
@@ -717,7 +732,7 @@ def pack_overlay(overlay_dir, kernel_binary):
                     "CUSTOM_KERNEL or the file from the overlay"
                 )
             ships_kernel = os.path.exists(os.path.join(overlay_dir, boot_kernel))
-            tar.add(overlay_dir, arcname=".", filter=root_owned)
+            add_tree(tar, overlay_dir, ".")
         if kernel_binary:
             # Compressed where it is built: GRUB decompresses gzip
             # transparently, and the tar transport preserves the bytes.
@@ -752,8 +767,13 @@ def apply_overlay(session, overlay_dir, kernel_binary):
     check = f" && gzip -t {STOCK_KERNEL}" if ships_kernel else ""
     try:
         session.copy_to_guest(tarball, "/tmp/overlay.tgz")
+        # Unlink each existing file before extracting the replacement:
+        # the overlay ships shared libraries (glibc, libpipe) that the
+        # running shell, scp and tar themselves have mapped, and
+        # truncating those in place would fault the live processes.
         status = session.run_command(
-            f"tar -xzf /tmp/overlay.tgz -C /{check} && rm -f /tmp/overlay.tgz",
+            f"tar --unlink-first -xzf /tmp/overlay.tgz -C /{check} "
+            "&& rm -f /tmp/overlay.tgz",
             "overlay_apply",
         )
     finally:
