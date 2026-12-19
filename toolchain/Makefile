@@ -26,9 +26,10 @@ HURD_LIBEXECDIR ?= /usr/libexec
 BUILD     ?= $(REPO_ROOT)/build
 SRC       ?= $(REPO_ROOT)/build/src
 # Per-checkout shadow prefix for the MSI-sensitive artifacts (see the
-# isolation note at the libpciaccess target): gnumach device headers,
-# libpciaccess, and libirqhelp install here instead of the shared
-# PREFIX, so one checkout's MSI work cannot contaminate another's
+# isolation note at the libpciaccess target): gnumach device headers and
+# libirqhelp install here in both modes, and libpciaccess installs here
+# under the opt-in MSI_X build; the default INTx build keeps using the
+# shared PREFIX so one checkout's MSI work cannot contaminate another's
 # headers or libraries.  The slow stages (binutils/gcc/glibc/mig) and
 # libmachuser (generated MIG stubs, additive weak symbols) stay shared.
 MSI_PREFIX ?= $(BUILD)/msi-prefix
@@ -58,12 +59,25 @@ lib_has_symbol = $(PREFIX)/bin/x86_64-gnu-nm -D $(1) 2>/dev/null | grep -qE ' [T
 # Archive variant (no -D): symbol exported by any object in the .a.
 lib_has_archive_symbol = $(PREFIX)/bin/x86_64-gnu-nm $(1) 2>/dev/null | grep -qE ' T $(2)$$'
 
+# libpciaccess install prefix follows the build mode: the default INTx
+# build links the shared PREFIX (as do pci-arbiter and the default virtio
+# drivers), while the opt-in MSI-X build uses the per-checkout shadow
+# MSI_PREFIX. Keeping this in one variable means `make libpciaccess`
+# refreshes the archive the default build actually links.
+LIBPCIACCESS_PREFIX = $(if $(filter 1,$(VIRTIO_MSIX)),$(MSI_PREFIX),$(PREFIX))
+LIBPCIACCESS_FP_FILE = $(LIBPCIACCESS_PREFIX)/lib/libpciaccess.fp
+# Fingerprint of the pinned source tree (HEAD plus file contents) so
+# .c-only changes and pin moves invalidate the installed library even when
+# the public header is unchanged. FORCE_LIBPCIACCESS=1 skips the reuse check.
+LIBPCIACCESS_SRC_FP := $(shell { cd $(REPO_ROOT)/3p/libpciaccess 2>/dev/null && git rev-parse HEAD 2>/dev/null; find $(REPO_ROOT)/3p/libpciaccess/src $(REPO_ROOT)/3p/libpciaccess/include $(REPO_ROOT)/3p/libpciaccess/meson.build -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null; } | sha256sum | cut -d' ' -f1)
+FORCE_LIBPCIACCESS ?= 0
+
 BINUTILS_VER := 2.46.1
 GCC_VER      := 15.3.0
 
 .PHONY: all toolchain toolchain-clean fetch \
 	binutils gcc1 gnumach gnumach-kernel glibc gcc2 \
-	mig hurd hurd-headers libpciaccess libtrivfs libmachdev libirqhelp libuuid \
+	mig hurd hurd-headers libpciaccess libpciaccess-clean libtrivfs libmachdev libirqhelp libuuid \
 	gpg-error gcrypt \
 	hurd-libstore parted storeio hurd-servers \
 	virtio-9p virtio-balloon virtio-blk virtio-net virtio-gpu virtio-input virtio-serial virtio-vsock virtio-msix-tree 9pfs verify-vm \
@@ -491,56 +505,86 @@ libpciaccess:
 	@command -v ninja >/dev/null 2>&1 || { \
 	    echo "libpciaccess: ninja is required on the host"; exit 1; \
 	}
-	@if ls $(MSI_PREFIX)/lib/libpciaccess.so >/dev/null 2>&1 \
-	    && cmp -s $(REPO_ROOT)/3p/libpciaccess/include/pciaccess.h \
-	              $(MSI_PREFIX)/include/pciaccess.h 2>/dev/null \
-	    && { [ "$(VIRTIO_MSIX)" != 1 ] \
-	         || $(call lib_has_symbol,$(MSI_PREFIX)/lib/libpciaccess.so,pci_device_get_msix_info); }; then \
+	@set -e; \
+	fp='$(LIBPCIACCESS_SRC_FP)'; \
+	fpfile='$(LIBPCIACCESS_FP_FILE)'; \
+	libdir='$(LIBPCIACCESS_PREFIX)/lib'; \
+	incdir='$(LIBPCIACCESS_PREFIX)/include'; \
+	inst_fp=$$(cat "$$fpfile" 2>/dev/null || true); \
+	need_shared=no; need_static=no; \
+	if [ "$(FORCE_LIBPCIACCESS)" = 1 ] \
+	    || [ ! -f "$$libdir/libpciaccess.so" ] \
+	    || ! cmp -s $(REPO_ROOT)/3p/libpciaccess/include/pciaccess.h \
+	                 "$$incdir/pciaccess.h" 2>/dev/null \
+	    || [ "$$inst_fp" != "$$fp" ] \
+	    || { [ "$(VIRTIO_MSIX)" = 1 ] \
+	         && ! $(PREFIX)/bin/x86_64-gnu-nm -D "$$libdir/libpciaccess.so" 2>/dev/null \
+	              | grep -qE ' [TW] pci_device_get_msix_info$$'; }; then \
+	    need_shared=yes; \
+	fi; \
+	if [ "$(FORCE_LIBPCIACCESS)" = 1 ] \
+	    || [ ! -f "$$libdir/libpciaccess.a" ] \
+	    || [ "$$inst_fp" != "$$fp" ]; then \
+	    need_static=yes; \
+	fi; \
+	if [ "$$need_shared" = no ] && [ "$$need_static" = no ]; then \
 	    echo "(skipping: libpciaccess already installed)"; \
 	else \
-	    echo "libpciaccess: (re)building (shadow header differs from 3p/libpciaccess$$( [ "$(VIRTIO_MSIX)" = 1 ] && echo ' or library lacks MSI-X getter' ))"; \
-	    test -f $(PREFIX)/include/hurd/pci.h || \
-	        cp -f $(REPO_ROOT)/3p/hurd/hurd/pci.h $(PREFIX)/include/hurd/; \
-	    rm -rf $(BUILD)/libpciaccess && mkdir -p $(BUILD)/libpciaccess/build && \
-	    sed -e "s|@PREFIX@|$(PREFIX)|g" $(REPO_ROOT)/toolchain/cross-gnu.ini.in \
-	        > $(BUILD)/libpciaccess/cross.ini && \
-	    meson setup $(BUILD)/libpciaccess/build $(REPO_ROOT)/3p/libpciaccess \
-	        --cross-file $(BUILD)/libpciaccess/cross.ini \
-	        -Dzlib=disabled -Dprefix=$(MSI_PREFIX) -Dlibdir=lib && \
-	    meson compile -C $(BUILD)/libpciaccess/build && \
-	    meson install -C $(BUILD)/libpciaccess/build && \
-	    rm -rf $(BUILD)/libpciaccess; \
-	fi
-	# Also install a static libpciaccess.a so virtio-blk can link fully static.
-	@if ! ls $(MSI_PREFIX)/lib/libpciaccess.a >/dev/null 2>&1 \
-	    || ! cmp -s $(REPO_ROOT)/3p/libpciaccess/include/pciaccess.h \
-	                $(MSI_PREFIX)/include/pciaccess.h 2>/dev/null; then \
-	    rm -rf $(BUILD)/libpciaccess-static && \
-	    mkdir -p $(BUILD)/libpciaccess-static/build && \
-	    sed -e "s|@PREFIX@|$(PREFIX)|g" $(REPO_ROOT)/toolchain/cross-gnu.ini.in \
-	        > $(BUILD)/libpciaccess-static/cross.ini && \
-	    meson setup $(BUILD)/libpciaccess-static/build $(REPO_ROOT)/3p/libpciaccess \
-	        --cross-file $(BUILD)/libpciaccess-static/cross.ini \
-	        -Dzlib=disabled -Dprefix=$(MSI_PREFIX) -Dlibdir=lib \
-	        -Ddefault_library=static && \
-	    meson compile -C $(BUILD)/libpciaccess-static/build && \
-	    mkdir -p $(MSI_PREFIX)/lib && \
-	    cp $(BUILD)/libpciaccess-static/build/src/libpciaccess.a \
-	        $(MSI_PREFIX)/lib/libpciaccess.a && \
-	    rm -rf $(BUILD)/libpciaccess-static; \
+	    echo "libpciaccess: (re)building (source fingerprint, header, or MSI-X gate changed)"; \
+	    if [ "$$need_shared" = yes ]; then \
+	        test -f $(PREFIX)/include/hurd/pci.h || \
+	            cp -f $(REPO_ROOT)/3p/hurd/hurd/pci.h $(PREFIX)/include/hurd/; \
+	        rm -rf $(BUILD)/libpciaccess && mkdir -p $(BUILD)/libpciaccess/build && \
+	        sed -e "s|@PREFIX@|$(PREFIX)|g" $(REPO_ROOT)/toolchain/cross-gnu.ini.in \
+	            > $(BUILD)/libpciaccess/cross.ini && \
+	        meson setup $(BUILD)/libpciaccess/build $(REPO_ROOT)/3p/libpciaccess \
+	            --cross-file $(BUILD)/libpciaccess/cross.ini \
+	            -Dzlib=disabled -Dprefix=$(LIBPCIACCESS_PREFIX) -Dlibdir=lib && \
+	        meson compile -C $(BUILD)/libpciaccess/build && \
+	        meson install -C $(BUILD)/libpciaccess/build && \
+	        rm -rf $(BUILD)/libpciaccess; \
+	    fi; \
+	    if [ "$$need_static" = yes ]; then \
+	        rm -rf $(BUILD)/libpciaccess-static && \
+	        mkdir -p $(BUILD)/libpciaccess-static/build && \
+	        sed -e "s|@PREFIX@|$(PREFIX)|g" $(REPO_ROOT)/toolchain/cross-gnu.ini.in \
+	            > $(BUILD)/libpciaccess-static/cross.ini && \
+	        meson setup $(BUILD)/libpciaccess-static/build $(REPO_ROOT)/3p/libpciaccess \
+	            --cross-file $(BUILD)/libpciaccess-static/cross.ini \
+	            -Dzlib=disabled -Dprefix=$(LIBPCIACCESS_PREFIX) -Dlibdir=lib \
+	            -Ddefault_library=static && \
+	        meson compile -C $(BUILD)/libpciaccess-static/build && \
+	        mkdir -p "$$libdir" && \
+	        cp $(BUILD)/libpciaccess-static/build/src/libpciaccess.a \
+	            "$$libdir/libpciaccess.a" && \
+	        rm -rf $(BUILD)/libpciaccess-static; \
+	    fi; \
+	    mkdir -p "$$libdir" && printf '%s\n' "$$fp" > "$$fpfile"; \
 	fi
 	@echo "=== gate: libpciaccess ==="
-	ls $(MSI_PREFIX)/lib/libpciaccess.so $(MSI_PREFIX)/include/pciaccess.h \
-	    $(MSI_PREFIX)/lib/pkgconfig/pciaccess.pc >/dev/null
+	ls $(LIBPCIACCESS_PREFIX)/lib/libpciaccess.so \
+	    $(LIBPCIACCESS_PREFIX)/include/pciaccess.h \
+	    $(LIBPCIACCESS_PREFIX)/lib/pkgconfig/pciaccess.pc >/dev/null
 	@cmp -s $(REPO_ROOT)/3p/libpciaccess/include/pciaccess.h \
-	        $(MSI_PREFIX)/include/pciaccess.h || { \
-	    echo "gate: shadow pciaccess.h differs from 3p/libpciaccess" >&2; exit 1; }
+	        $(LIBPCIACCESS_PREFIX)/include/pciaccess.h || { \
+	    echo "gate: installed pciaccess.h differs from 3p/libpciaccess" >&2; exit 1; }
 	@if [ "$(VIRTIO_MSIX)" = 1 ]; then \
-	    $(call lib_has_symbol,$(MSI_PREFIX)/lib/libpciaccess.so,pci_device_get_msix_info) || { \
-	        echo "gate: shadow libpciaccess.so lacks pci_device_get_msix_info (.c-only change not rebuilt?)" >&2; exit 1; }; \
+	    $(call lib_has_symbol,$(LIBPCIACCESS_PREFIX)/lib/libpciaccess.so,pci_device_get_msix_info) || { \
+	        echo "gate: libpciaccess.so lacks pci_device_get_msix_info (.c-only change not rebuilt?)" >&2; exit 1; }; \
 	fi
-	$(PREFIX)/bin/x86_64-gnu-readelf -d $(MSI_PREFIX)/lib/libpciaccess.so.0 \
+	$(PREFIX)/bin/x86_64-gnu-readelf -d $(LIBPCIACCESS_PREFIX)/lib/libpciaccess.so.0 \
 	    | grep -E "NEEDED.*(machuser|hurduser)"
+
+# Remove the installed libpciaccess and build stamps from the active
+# prefix so the next libpciaccess or consumer build starts from scratch.
+libpciaccess-clean:
+	rm -rf $(BUILD)/libpciaccess $(BUILD)/libpciaccess-static
+	rm -f $(LIBPCIACCESS_PREFIX)/lib/libpciaccess.so \
+	      $(LIBPCIACCESS_PREFIX)/lib/libpciaccess.so.* \
+	      $(LIBPCIACCESS_PREFIX)/lib/libpciaccess.a \
+	      $(LIBPCIACCESS_PREFIX)/lib/libpciaccess.fp \
+	      $(LIBPCIACCESS_PREFIX)/include/pciaccess.h \
+	      $(LIBPCIACCESS_PREFIX)/lib/pkgconfig/pciaccess.pc
 
 libtrivfs: hurd mig
 	@if ls $(PREFIX)/lib/libtrivfs.so >/dev/null 2>&1; then \
@@ -1295,9 +1339,10 @@ $(eval $(call virtio_driver_target,net,virtio-net vnet-client,$(VIRTIO_TREE_PRER
 # The static libraries for shouldbeinlibc, ihash, ports, iohelp, fshelp,
 # trivfs, machdev, pciaccess, hurduser, machuser and irqhelp must be
 # pre-installed (built by the hurd/libtrivfs/libmachdev/libirqhelp/
-# libpciaccess targets; pciaccess/irqhelp archives live in the shadow
-# MSI_PREFIX, the rest in PREFIX). The pin in 3p/hurd blocks those targets
-# here, so we check explicitly instead of declaring a make dependency.
+# libpciaccess targets; pciaccess comes from the active LIBPCIACCESS_PREFIX
+# and irqhelp from the shadow MSI_PREFIX, the rest from PREFIX). The pin
+# in 3p/hurd blocks those targets here, so we check explicitly instead of
+# declaring a make dependency.
 virtio-blk-static: libmachdev libpciaccess $(VIRTIO_TREE_PREREQ)
 	@exec 9>"$(VIRTIO_SRC_DIR).lock"; flock 9; \
 	$(MAKE) -C $(VIRTIO_SRC_DIR) clean && \
@@ -1307,7 +1352,7 @@ virtio-blk-static: libmachdev libpciaccess $(VIRTIO_TREE_PREREQ)
 	for pair in shouldbeinlibc=$(PREFIX)/lib ihash=$(PREFIX)/lib ports=$(PREFIX)/lib \
 	            iohelp=$(PREFIX)/lib fshelp=$(PREFIX)/lib trivfs=$(PREFIX)/lib \
 	            machdev=$(PREFIX)/lib hurduser=$(PREFIX)/lib machuser=$(PREFIX)/lib \
-	            pciaccess=$(MSI_PREFIX)/lib irqhelp=$(MSI_PREFIX)/lib; do \
+	            pciaccess=$(LIBPCIACCESS_PREFIX)/lib irqhelp=$(MSI_PREFIX)/lib; do \
 	    lib=$${pair%%=*}; dir=$${pair#*=}; \
 	    [ -f "$$dir/lib$${lib}.a" ] || missing="$$missing lib$${lib}.a"; \
 	done; \

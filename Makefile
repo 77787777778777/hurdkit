@@ -24,6 +24,10 @@ BUILD         ?= $(abspath $(REPO_ROOT))/build
 # the VM image ships libpciaccess/libirqhelp/libmachuser from here because
 # the packages image's versions predate the MSI-X symbols.
 PREFIX        ?= $(HOME)/opt/x86_64-gnu
+# Per-checkout shadow prefix for opt-in MSI-X artifacts (matches
+# toolchain/Makefile): used by the VIRTIO_MSIX=1 build; the default INTx
+# build links and installs libpciaccess in PREFIX.
+MSI_PREFIX    ?= $(BUILD)/msi-prefix
 # Stamp for the extraction step: the tarball preserves the member mtime,
 # which is older than the tarball itself, so the raw image would otherwise
 # be extracted again on every make invocation.
@@ -160,6 +164,15 @@ TOOLCHAIN_VIRTIO_MSIX_ARG := $(if $(VIRTIO_MSIX),VIRTIO_MSIX=$(VIRTIO_MSIX))
 # 14 hand-copied argument lists).
 TOOLCHAIN_VIRTIO_ARGS = $(TOOLCHAIN_VIRTIO_MSIX_ARG) VIRTIO_DIR=$(VIRTIO_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 TOOLCHAIN_VIRTIO_NET_ARGS = $(TOOLCHAIN_VIRTIO_MSIX_ARG) VIRTIO_DIR=$(VIRTIO_NET_DIR) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
+# Track libpciaccess source edits and the installed prefix copy so
+# pci-arbiter and the virtio binaries relink when the library changes.
+# The active install prefix follows the same mode boundary as
+# toolchain/Makefile (shared PREFIX for INTx, shadow MSI_PREFIX for MSI-X).
+LIBPCIACCESS_PREFIX = $(if $(filter 1,$(VIRTIO_MSIX)),$(MSI_PREFIX),$(PREFIX))
+LIBPCIACCESS_FP_FILE = $(LIBPCIACCESS_PREFIX)/lib/libpciaccess.fp
+LIBPCIACCESS_SOURCES := $(shell find 3p/libpciaccess -type f -not -path '*/.git/*' \
+	-not -name '*.o' -not -name '*.a' -not -name '*.so' -not -name '*.so.*' 2>/dev/null)
+FORCE_LIBPCIACCESS ?= 0
 # The vm image and its overlay directory.
 HURD_VM_IMG           := $(IMG_DIR)/hurd.vm.qcow2
 HURD_OVERLAY_DIR      := $(TMP_DIR)/vm-overlay
@@ -203,12 +216,13 @@ SHA256SUM     ?= sha256sum
 .PHONY: toolchain toolchain-clean toolchain-docker
 .PHONY: verify-vm hurd-build
 .PHONY: gnumach-kernel smp-kernel up-kernel 9pfs fetch-3p hurd-servers
-.PHONY: virtio-blk virtio-blk-test virtio-net virtio-net-test
+.PHONY: libpciaccess libpciaccess-clean force-libpciaccess
+.PHONY: virtio-blk virtio-blk-static virtio-blk-test virtio-net virtio-net-test
 .PHONY: virtio-9p-multi-test
 .PHONY: virtio-net-image virtio-net-connectivity-test
 .PHONY: virtio-bench-image virtio-bench-vnet-image virtio-bench hurd-vm-image
 .PHONY: run-smp-tests run-up-tests smp-image up-image
-.PHONY: virtio-clean gnumach-clean
+.PHONY: virtio-clean gnumach-clean hurd-servers-clean
 .PHONY: release-image
 
 # The default builds the whole image pipeline, with every intermediate
@@ -583,6 +597,10 @@ virtio-vsock: fetch-3p     ; $(MAKE) -C toolchain virtio-vsock $(TOOLCHAIN_VIRTI
 virtio-clean: fetch-3p ; $(MAKE) -C toolchain virtio-clean VIRTIO_DIR=$(VIRTIO_DIR) $(TOOLCHAIN_OVERLAY_ARG)
 storeio: fetch-3p       ; $(MAKE) -C toolchain storeio $(TOOLCHAIN_OVERLAY_ARG)
 hurd-servers: fetch-3p   ; $(MAKE) -C toolchain hurd-servers $(TOOLCHAIN_OVERLAY_ARG)
+hurd-servers-clean:      ; rm -rf $(BUILD)/hurd-servers $(BUILD)/hurd-servers-src
+libpciaccess: fetch-3p   ; $(MAKE) -C toolchain libpciaccess $(TOOLCHAIN_VIRTIO_MSIX_ARG) FORCE_LIBPCIACCESS=$(FORCE_LIBPCIACCESS)
+libpciaccess-clean:      ; $(MAKE) -C toolchain libpciaccess-clean $(TOOLCHAIN_VIRTIO_MSIX_ARG)
+virtio-blk-static: fetch-3p ; $(MAKE) -C toolchain virtio-blk-static $(TOOLCHAIN_VIRTIO_ARGS)
 
 # Boot the guest with a host directory shared through QEMU's virtio-9p
 # device and run the translator test matrix: the device selftest, the
@@ -748,12 +766,22 @@ $(IMG_DIR)/hurd.bench-vnet.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts
 		CUSTOM_KERNEL="$(abspath $(BUILD)/gnumach-kernel/gnumach)" \
 		CUSTOM_OVERLAY="$(abspath $(TMP_DIR)/bench-vnet-overlay)"
 
+# libpciaccess source edits invalidate the installed prefix copy once;
+# the toolchain target writes the source fingerprint, and the touch keeps
+# this file's timestamp as the consumer rebuild trigger.
+.PHONY: force-libpciaccess
+force-libpciaccess:
+$(LIBPCIACCESS_FP_FILE): $(LIBPCIACCESS_SOURCES) toolchain/Makefile toolchain/pins.mk \
+		$(if $(filter 1,$(FORCE_LIBPCIACCESS)),force-libpciaccess)
+	$(MAKE) -C toolchain libpciaccess $(TOOLCHAIN_VIRTIO_MSIX_ARG) FORCE_LIBPCIACCESS=$(FORCE_LIBPCIACCESS)
+	touch $@
+
 # Build the cross-compiled artifacts on demand (only if missing) without
 # forcing a full rebuild of the phony toolchain targets on every make run.
 $(BUILD)/hurd/storeio/storeio.static:
 	$(MAKE) -C toolchain storeio CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
-$(VIRTIO_9P_BIN):
+$(VIRTIO_9P_BIN): $(LIBPCIACCESS_FP_FILE)
 	$(MAKE) -C toolchain virtio-9p $(TOOLCHAIN_VIRTIO_ARGS)
 
 3p/9pfs/9pfs:
@@ -765,19 +793,19 @@ GNUMACH_SOURCES := $(shell find $(GNUMACH_DIR) -type f -not -path '*/.git/*' 2>/
 $(BUILD)/gnumach-kernel/gnumach: $(GNUMACH_SOURCES)
 	$(MAKE) -C toolchain gnumach-kernel GNUMACH_NCPUS=$(GNUMACH_NCPUS) GNUMACH_TICKLESS=$(GNUMACH_TICKLESS) GNUMACH_DEVICE_DRIVERS=$(GNUMACH_DEVICE_DRIVERS) CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
-$(VIRTIO_NET_BIN):
+$(VIRTIO_NET_BIN): $(LIBPCIACCESS_FP_FILE)
 	$(MAKE) -C toolchain virtio-net $(TOOLCHAIN_VIRTIO_NET_ARGS)
 
-$(VIRTIO_BLK_STATIC):
+$(VIRTIO_BLK_STATIC): $(LIBPCIACCESS_FP_FILE)
 	$(MAKE) -C toolchain virtio-blk-static $(TOOLCHAIN_VIRTIO_ARGS)
 
-$(VIRTIO_BALLOON_BIN):
+$(VIRTIO_BALLOON_BIN): $(LIBPCIACCESS_FP_FILE)
 	$(MAKE) -C toolchain virtio-balloon $(TOOLCHAIN_VIRTIO_ARGS)
 
-$(VIRTIO_BLK_BIN) $(VIRTIO_BLK_CLIENT_BIN):
+$(VIRTIO_BLK_BIN) $(VIRTIO_BLK_CLIENT_BIN): $(LIBPCIACCESS_FP_FILE)
 	$(MAKE) -C toolchain virtio-blk $(TOOLCHAIN_VIRTIO_ARGS)
 
-$(VIRTIO_NET_CLIENT_BIN):
+$(VIRTIO_NET_CLIENT_BIN): $(LIBPCIACCESS_FP_FILE)
 	$(MAKE) -C toolchain virtio-net $(TOOLCHAIN_VIRTIO_NET_ARGS)
 
 # Build the vm image: hurd.vm.qcow2 layered on hurd.packages.qcow2, shipping
@@ -787,7 +815,7 @@ $(VIRTIO_NET_CLIENT_BIN):
 # variable it would override the Makeconf's "CFLAGS += ... $($*-CFLAGS)" in
 # the recursive builds, and the per-target flags (e.g. pflocal's
 # fsServer-CFLAGS) would be lost.
-$(BUILD)/hurd-servers/.stamp: $(HURD_SOURCES) toolchain/Makefile toolchain/pins.mk toolchain/prefix_skew.py
+$(BUILD)/hurd-servers/.stamp: $(HURD_SOURCES) $(LIBPCIACCESS_FP_FILE) toolchain/Makefile toolchain/pins.mk toolchain/prefix_skew.py
 	CFLAGS="$(CFLAGS)" $(MAKE) -C toolchain hurd-servers HURD_SERVERS_SUBDIRS="$(HURD_SERVERS_SUBDIRS)" $(TOOLCHAIN_OVERLAY_ARG)
 	touch $@
 
@@ -807,7 +835,6 @@ hurd-vm-image: $(HURD_VM_IMG)
 # MSI references would wedge them.  Soname globs (not exact versions)
 # because the version tail changes with upstream releases; the bare
 # .so symlink is skipped (only *.so.<digit>* real files ship).
-MSI_PREFIX ?= $(BUILD)/msi-prefix
 ifeq ($(VIRTIO_MSIX),1)
 SHIPPED_LIB_DIRS := libpciaccess.so.0=$(MSI_PREFIX)/lib libirqhelp.so.0=$(MSI_PREFIX)/lib libmachuser.so.1=$(PREFIX)/lib
 else
