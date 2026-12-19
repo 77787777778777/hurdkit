@@ -14,6 +14,7 @@
 #   * /etc/default/grub                - same settings, for update-grub
 #   * /etc/shadow                      - password hash for root
 #   * /etc/ssh/sshd_config.d/10-local.conf - permit root password login
+#   * /run/lock                        - 1777 directory expected by bootclean
 #
 # The resulting image is expected to be converted to qcow2 by the caller
 # (the Makefile does this, and records a SHA-256 fingerprint of the result
@@ -82,6 +83,14 @@ fi
 
 # The root filesystem is this partition of the disk image.
 ROOT_PARTITION=2
+# Debian's bootclean init scripts run `clean /run/lock` and treat a missing
+# directory as a failure. The stock Hurd image never creates it: its
+# mountkernfs.sh calls mount_run() first, and the Hurd port patch there
+# exits the script early (after read_fstab) before mount_lock() can create
+# the directory. Provide it offline so every bootclean invocation succeeds
+# without depending on the init script order.
+RUN_LOCK_DIR="/run/lock"
+RUN_LOCK_MODE="041777"
 # Failure counter of check_prepared (a global because the check is a
 # function called conditionally, and bash locals cannot be modified by a
 # nested helper portably).
@@ -262,6 +271,18 @@ check_prepared() {
         fi
     else
         note_check_fail "cannot read /etc/ssh/sshd_config.d/10-local.conf (root password login over SSH would be refused)"
+    fi
+
+    # /run/lock must be a root-owned 1777 directory: bootclean fails the
+    # boot when it is missing, and lock files rely on the sticky mode.
+    local lock_stat
+    lock_stat="$(debugfs -R "stat $RUN_LOCK_DIR" "$PART_FILE" 2>/dev/null || true)"
+    if ! grep -q 'Type: directory' <<<"$lock_stat"; then
+        note_check_fail "$RUN_LOCK_DIR is missing (bootclean would fail cleaning temporary files)"
+    elif ! grep -qE 'Mode:[[:space:]]+0?1777([[:space:]]|$)' <<<"$lock_stat"; then
+        note_check_fail "$RUN_LOCK_DIR does not have mode 1777"
+    elif ! grep -qE 'User:[[:space:]]+0[[:space:]]+Group:[[:space:]]+0' <<<"$lock_stat"; then
+        note_check_fail "$RUN_LOCK_DIR is not owned by root:root"
     fi
 
     # /etc/shadow: every line must keep its nine fields (checked when
@@ -497,6 +518,12 @@ remove_if_present() {
     echo "sif /etc/ssh/sshd_config.d/10-local.conf mode 0100644"
     echo "sif /etc/ssh/sshd_config.d/10-local.conf uid 0"
     echo "sif /etc/ssh/sshd_config.d/10-local.conf gid 0"
+    if ! debugfs -R "stat $RUN_LOCK_DIR" "$PART_FILE" 2>/dev/null | grep -q 'Type: directory'; then
+        echo "mkdir $RUN_LOCK_DIR"
+    fi
+    echo "sif $RUN_LOCK_DIR mode $RUN_LOCK_MODE"
+    echo "sif $RUN_LOCK_DIR uid 0"
+    echo "sif $RUN_LOCK_DIR gid 0"
     echo "quit"
 } > "$CMDS_FILE"
 
@@ -537,6 +564,13 @@ fi
 debugfs_dump /boot/grub/grub.cfg "$TMP_DIR/grub.cfg.check"
 if ! grep -q '^terminal_output console$' "$TMP_DIR/grub.cfg.check"; then
     echo "Patched grub.cfg was not written to $WORK_IMG" >&2
+    exit 1
+fi
+RUN_LOCK_STAT="$(debugfs -R "stat $RUN_LOCK_DIR" "$PART_FILE" 2>/dev/null || true)"
+if ! grep -q 'Type: directory' <<<"$RUN_LOCK_STAT" || \
+   ! grep -qE 'Mode:[[:space:]]+0?1777([[:space:]]|$)' <<<"$RUN_LOCK_STAT" || \
+   ! grep -qE 'User:[[:space:]]+0[[:space:]]+Group:[[:space:]]+0' <<<"$RUN_LOCK_STAT"; then
+    echo "$RUN_LOCK_DIR was not created correctly in $WORK_IMG" >&2
     exit 1
 fi
 

@@ -109,7 +109,8 @@ after conversion, on the qcow2 base — never on the `.img`.
 of that verification (exit 0 when prepared): GRUB serial console, zero menu
 timeout and `console=com0` (plus the kernel it names being present),
 `/etc/default/grub` and the sshd drop-in byte-identical to the generated
-contents, and `/etc/shadow` keeping nine fields per line with a root hash
+contents, `/run/lock` present as a root-owned 1777 directory, and
+`/etc/shadow` keeping nine fields per line with a root hash
 that recomputes from its stored salt for the given password. Note the salt:
 any hash *of the right password* passes, so two from-scratch builds differ
 byte-wise; never compare built bases by output hash. For a qcow2,
@@ -127,7 +128,10 @@ and runs the same check through the exposed raw file.
    - `/boot/grub/grub.cfg` - serial console and auto-boot (see below),
    - `/etc/default/grub` - the same settings, so `update-grub` keeps them,
    - `/etc/shadow` - password hash for `root`,
-   - `/etc/ssh/sshd_config.d/10-local.conf` - permit root password login.
+   - `/etc/ssh/sshd_config.d/10-local.conf` - permit root password login,
+   - `/run/lock` - root-owned 1777 directory expected by the bootclean
+     init scripts; the stock Hurd `mountkernfs.sh` exits from `mount_run`
+     before its `mount_lock` helper can create it.
 
 The GRUB configuration of the image is **patched, not replaced**: it knows
 the kernel file, the translator modules and the filesystem UUID of the image,

@@ -13,8 +13,8 @@
 # another checkout boots from it), nbdfuse only serves reads, and
 # debugfs is used without -w. The verification itself is
 # prepare_base.sh --check: it checks the GRUB serial-console settings,
-# /etc/default/grub, the sshd drop-in and the root password hash in
-# /etc/shadow.
+# /etc/default/grub, the sshd drop-in, /run/lock and the root password
+# hash in /etc/shadow.
 #
 # A raw image is checked directly, without the nbd detour.
 #
