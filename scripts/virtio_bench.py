@@ -47,6 +47,11 @@ B3_1M_BYTES = int(os.environ.get("B3_1M_BYTES", str(64 * 1024 * 1024)))
 N1_PINGS = int(os.environ.get("N1_PINGS", "20"))
 N1_BYTES = int(os.environ.get("N1_BYTES", str(64 * 1024 * 1024)))
 N1_CHUNK_BYTES = int(os.environ.get("N1_CHUNK_BYTES", str(64 * 1024)))
+try:
+    SSH_TRANSFER_TIMEOUT = int(os.environ.get("SSH_TRANSFER_TIMEOUT", "120"))
+except (TypeError, ValueError):
+    SSH_TRANSFER_TIMEOUT = 120
+
 
 RUN_RECORDS = []
 
@@ -190,11 +195,19 @@ def _ssh_transfer(op, nbytes, chunk):
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE)
         t0 = time.monotonic()
-        got = len(proc.stdout.read())
-        err = proc.stderr.read().decode(errors="replace").strip()
+        detail = None
+        try:
+            stdout, stderr = proc.communicate(timeout=SSH_TRANSFER_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            detail = f"ssh timeout after {SSH_TRANSFER_TIMEOUT}s"
+        got = len(stdout)
+        err = stderr.decode(errors="replace").strip()
         dt = time.monotonic() - t0
-        rc = proc.wait()
-        detail = None if rc == 0 else f"ssh rc={rc} err={err!r}"
+        rc = proc.returncode
+        if detail is None and rc != 0:
+            detail = f"ssh rc={rc} err={err!r}"
     else:
         cmd.append("cat > /dev/null")
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
@@ -203,8 +216,16 @@ def _ssh_transfer(op, nbytes, chunk):
         payload = bytes(chunk)
         got = 0
         t0 = time.monotonic()
+        deadline = t0 + SSH_TRANSFER_TIMEOUT
         detail = None
         for _ in range(count):
+            if time.monotonic() > deadline:
+                detail = f"ssh timeout after {SSH_TRANSFER_TIMEOUT}s"
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                break
             try:
                 proc.stdin.write(payload)
                 got += chunk
@@ -213,11 +234,17 @@ def _ssh_transfer(op, nbytes, chunk):
                 break
         try:
             proc.stdin.close()
-        except BrokenPipeError:
+        except (BrokenPipeError, ValueError, OSError):
             if detail is None:
                 detail = "broken pipe closing ssh stdin"
         dt = time.monotonic() - t0
-        rc = proc.wait()
+        try:
+            rc = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait()
+            if detail is None:
+                detail = f"ssh timeout after {SSH_TRANSFER_TIMEOUT}s"
         err = proc.stderr.read().decode(errors="replace").strip()
         if detail is None and rc != 0:
             detail = f"ssh rc={rc} err={err!r}"
@@ -446,12 +473,6 @@ def run_fs_tar(session):
         dest = f"{mnt}/extract"
         session.run(f"rm -rf {dest} && mkdir -p {dest}", timeout=60)
         # create
-        t0 = time.monotonic()
-        status, out = session.run(f"tar -cf {archive} -C {corpus} .", timeout=vh.LONG_TIMEOUT)
-        # move archive to target? keep on /tmp; time create of tree copy instead
-        dt = time.monotonic() - t0
-        # We'll instead time copying corpus into target FS.
-        # Re-time: create tar on target
         progress(f"virtio-bench: applying B2-{backend}-tar-create")
         t0 = time.monotonic()
         status, out = session.run(f"tar -cf {mnt}/bench.tar -C {corpus} .",

@@ -338,10 +338,16 @@ $(BASE_IMG): $(EXTRACT_STAMP) scripts/prepare_base.sh scripts/partition.sh scrip
 	@printf '%s\n' "$$BASE_FP_BODY" | sh > $(BASE_FP).tmp
 	@$(LOCK) $(LOCK_FILE) sh -c 'set -eu; \
 		BASE="$(BASE_IMG)"; FP="$(BASE_FP)"; TMPFP="$(BASE_FP).tmp"; \
-		if [ "$(FORCE_BASE)" != "1" ] && [ -f "$$BASE" ] && [ -f "$$FP" ] && cmp -s "$$FP" "$$TMPFP"; then \
-			echo "base: fingerprint matches, reusing $$BASE as is"; \
-			rm -f "$$TMPFP"; \
-			exit 0; \
+		if [ "$(FORCE_BASE)" != "1" ] && [ -f "$$BASE" ] && [ -f "$$FP" ]; then \
+			sed '/^source_stat=/d' "$$FP" > "$$FP.nostat"; \
+			sed '/^source_stat=/d' "$$TMPFP" > "$$TMPFP.nostat"; \
+			if cmp -s "$$FP.nostat" "$$TMPFP.nostat"; then \
+				echo "base: fingerprint matches, reusing $$BASE as is"; \
+				cat "$$TMPFP" > "$$FP"; \
+				rm -f "$$TMPFP" "$$FP.nostat" "$$TMPFP.nostat"; \
+				exit 0; \
+			fi; \
+			rm -f "$$FP.nostat" "$$TMPFP.nostat"; \
 		fi; \
 		if [ "$(FORCE_BASE)" != "1" ] && [ -f "$$BASE" ] && [ ! -f "$$FP" ]; then \
 			echo "base: $$BASE has no fingerprint yet, verifying it before adopting ..."; \
@@ -717,7 +723,7 @@ virtio-bench-image: $(IMG_DIR)/hurd.bench.qcow2
 
 $(IMG_DIR)/hurd.bench.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py $(BUILD)/hurd/storeio/storeio.static $(VIRTIO_9P_BIN) 3p/9pfs/9pfs $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp
 	rm -rf $(TMP_DIR)/bench-overlay
-	$(MKDIR_P) $(TMP_DIR)/bench-overlay/hurd
+	$(MKDIR_P) $(TMP_DIR)/bench-overlay/hurd $(TMP_DIR)/bench-overlay/etc/network
 	cp $(BUILD)/hurd/storeio/storeio.static $(TMP_DIR)/bench-overlay/hurd/storeio-fixed
 	chmod 755 $(TMP_DIR)/bench-overlay/hurd/storeio-fixed
 	# Stage the freshly built pfinet (provenance trap: otherwise the bench
@@ -728,6 +734,15 @@ $(IMG_DIR)/hurd.bench.qcow2: $(TEST_IMG) scripts/provision_stage.sh scripts/prov
 	chmod 755 $(TMP_DIR)/bench-overlay/hurd/virtio-9p
 	cp 3p/9pfs/9pfs $(TMP_DIR)/bench-overlay/hurd/9pfs
 	chmod 755 $(TMP_DIR)/bench-overlay/hurd/9pfs
+	# The e1000 leg boots this image with an e1000 NIC (no virtio-net
+	# device), so the guest must bring up /dev/eth0 via DHCP.  The packages
+	# image ships a vnet0-only interfaces file; overwrite it here.
+	printf '%s\n' \
+	  '# Primary interface for e1000 (bench e1000 leg).' \
+	  'auto /dev/eth0' \
+	  'iface /dev/eth0 inet dhcp' \
+	  > $(TMP_DIR)/bench-overlay/etc/network/interfaces
+	chmod 644 $(TMP_DIR)/bench-overlay/etc/network/interfaces
 	SSH_PORT="$(SSH_PORT)" $(MAKE) stage STAGE=kernel \
 		VARIANT="$(abspath $@)" \
 		STAGE_INPUT="$(abspath $(TEST_IMG))" \
