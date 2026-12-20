@@ -26,7 +26,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # --- argument parsing -----------------------------------------------------
 
-RELEASE_QCOW="${RELEASE_QCOW:-$REPO_ROOT/img/hurdkit-release.img.qcow2}"
+RELEASE_QCOW="${RELEASE_QCOW:-$REPO_ROOT/img/hurdkit-release.qcow2}"
 RELEASE_QCOW="$(readlink -f "$RELEASE_QCOW")"
 if [[ ! -f "$RELEASE_QCOW" ]]; then
     echo "release_smoke: not a file: $RELEASE_QCOW" >&2
