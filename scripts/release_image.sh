@@ -513,6 +513,14 @@ done
 # directly at the partition's byte offset (seek) for its full length (count)
 # through the nbdfuse raw view, so the zeroes land back in the qcow2.
 #
+# The first 4 KiB page holds the Linux swap signature and header (the last
+# ten bytes carry "SWAPSPACE2" or "SWAP-SPACE"); swapped-out data starts at
+# page 1. Wiping page 0 removes the signature, so Hurd's swapon refuses the
+# partition on boot ("will not use without Linux swap signature"). swapon
+# is also what autostarts /hurd/mach-defpager, and without a default pager
+# /hurd/proxy-defpager exits immediately ("no default memory manager set!").
+# Preserve the header page and zero only the data pages after it.
+#
 # seek/count are in whole ZERO_BLOCK_SIZE blocks. An offset that is not a
 # multiple truncates in the division, so seek would land on the wrong byte
 # and zero whatever precedes the partition; a length that is not a multiple
@@ -529,8 +537,13 @@ if [[ -n "$SWAP_PARTITION" ]]; then
         log_err "swap partition $SWAP_PARTITION length $swap_len is not a multiple of $ZERO_BLOCK_SIZE bytes; refusing to leave a partial block unzeroed"
         exit 1
     fi
-    log "zeroing swap partition $SWAP_PARTITION (offset=$swap_off len=$swap_len) ..."
-    dd if=/dev/zero of="$RAW_IMG" bs="$ZERO_BLOCK_SIZE" seek=$((swap_off / ZERO_BLOCK_SIZE)) count=$((swap_len / ZERO_BLOCK_SIZE)) status=none conv=notrunc
+    swap_blocks=$(( swap_len / ZERO_BLOCK_SIZE ))
+    if (( swap_blocks > 1 )); then
+        log "zeroing swap partition $SWAP_PARTITION data pages (offset=$swap_off len=$swap_len, preserved header page) ..."
+        dd if=/dev/zero of="$RAW_IMG" bs="$ZERO_BLOCK_SIZE" seek=$((swap_off / ZERO_BLOCK_SIZE + 1)) count=$((swap_blocks - 1)) status=none conv=notrunc
+    else
+        log "swap partition $SWAP_PARTITION has only a header page; nothing to zero"
+    fi
 fi
 
 # All on-image modifications are complete. Stop the daemons gracefully

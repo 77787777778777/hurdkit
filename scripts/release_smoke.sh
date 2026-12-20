@@ -273,10 +273,20 @@ log "phase 2: root password login correctly rejected"
 timeout 60 ssh -i "$SSH_KEY" "${SSH_BASE_OPTS[@]}" \
     -o PreferredAuthentications=publickey \
     -o PubkeyAuthentication=yes \
-    'ps aux && echo OK' >"$TMP_DIR/phase2.out" 2>"$TMP_DIR/phase2.err" || true
+    'ps -euf && echo OK' >"$TMP_DIR/phase2.out" 2>"$TMP_DIR/phase2.err" || true
 
 if ! grep -q 'OK' "$TMP_DIR/phase2.out"; then
     log "phase 2: ssh command did not confirm OK"
+    cat "$TMP_DIR/phase2.out" >&2
+    cat "$TMP_DIR/phase2.err" >&2
+    cat "$TMP_DIR/qemu-phase2.log" >&2
+    exit 1
+fi
+# proxy-defpager only stays alive when the default pager is set, which
+# on this image requires swapon to accept the swap signature page and
+# autostart mach-defpager. Its absence means swap activation regressed.
+if ! grep -qF '/hurd/proxy-defpager' "$TMP_DIR/phase2.out"; then
+    log "phase 2: /hurd/proxy-defpager is not running"
     cat "$TMP_DIR/phase2.out" >&2
     cat "$TMP_DIR/phase2.err" >&2
     cat "$TMP_DIR/qemu-phase2.log" >&2
