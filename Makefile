@@ -888,7 +888,7 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
         $(VIRTIO_BALLOON_BIN) $(VIRTIO_BLK_STATIC) \
         $(VIRTIO_NET_BIN) $(VIRTIO_9P_BIN) \
         $(BUILD)/hurd/storeio/storeio.static \
-        3p/9pfs/9pfs cfg/grub.cfg cfg/network/interfaces $(HURD_SOURCES) Makefile \
+        3p/9pfs/9pfs cfg/grub.cfg cfg/network/interfaces cfg/motd $(HURD_SOURCES) Makefile \
         $(SHIPPED_LIB_PREREQS) $(GLIBC_SHIPPED_PREREQS)
 	rm -rf $(HURD_OVERLAY_DIR)
 	$(MKDIR_P) $(HURD_OVERLAY_DIR)/hurd
@@ -998,6 +998,8 @@ $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.p
 	$(MKDIR_P) $(HURD_OVERLAY_DIR)/etc/network
 	cp cfg/network/interfaces $(HURD_OVERLAY_DIR)/etc/network/interfaces
 	chmod 644 $(HURD_OVERLAY_DIR)/etc/network/interfaces
+	cp cfg/motd $(HURD_OVERLAY_DIR)/etc/motd
+	chmod 644 $(HURD_OVERLAY_DIR)/etc/motd
 	# GRUB configuration for the guest boot path.
 	$(MKDIR_P) $(HURD_OVERLAY_DIR)/boot/grub
 	gzip -c $(BUILD)/gnumach-kernel/gnumach > $(HURD_OVERLAY_DIR)/boot/gnumach-1.8-hurdkit.gz; \
