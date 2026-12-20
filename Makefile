@@ -71,7 +71,10 @@ ROOT_PASSWORD := hurdkit
 RUN_APT_UPGRADE := 0
 # The packages that the guest gets during the provisioning. The list can be
 # changed, and the provisioning installs the packages that are missing.
-GUEST_PACKAGES := curl python3 gdb git jq
+# libx11-data supplies the X11 Compose tables that the Hurd console's
+# xkbcommon-based pc_kbd driver loads, so it is installed even though the
+# removal list purges the rest of the X11 data.
+GUEST_PACKAGES := curl python3 gdb git jq libx11-data
 # Staged image builds (make stage): VARIANT is the image that is produced,
 # STAGE the stage that is applied on top of STAGE_INPUT, CUSTOM_KERNEL the
 # host-built kernel binary that the kernel stage ships in the overlay.

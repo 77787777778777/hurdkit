@@ -369,14 +369,29 @@ def remove_packages(session, packages):
             raise GuestError(f"{package} is still installed after the removal")
 
 
+# Data packages have no command to probe with "command -v", so their
+# presence is checked through a representative file instead.
+PACKAGE_FILE_PROBES = {
+    "libx11-data": "/usr/share/X11/locale/compose.dir",
+}
+
+
+def package_probe(package):
+    path = PACKAGE_FILE_PROBES.get(package)
+    if path is not None:
+        return f"test -f {path}"
+    return f"command -v {package}"
+
+
 def install_packages(session, packages):
     """Install the packages that the guest needs.
 
-    The check is by command, not by package status: the packages are only
-    needed as working tools, and the check has to work for a guest that
-    was provisioned before the package was added to the list. The install
-    itself names all the packages, so that the ones that are already
-    installed are brought up to the version of the archive as well.
+    The check is by command (or a representative file for data packages),
+    not by package status: the packages are only needed as working tools,
+    and the check has to work for a guest that was provisioned before the
+    package was added to the list. The install itself names all the
+    packages, so that the ones that are already installed are brought up
+    to the version of the archive as well.
 
     The installation needs the package lists of the archive, which the
     image does not ship, so the lists are fetched first.
@@ -388,7 +403,7 @@ def install_packages(session, packages):
     missing = []
     for package in packages:
         status = session.run_command(
-            f"command -v {package} >/dev/null 2>&1", f"check_{package}"
+            f"{package_probe(package)} >/dev/null 2>&1", f"check_{package}"
         )
         if status != 0:
             missing.append(package)
@@ -431,7 +446,7 @@ def install_packages(session, packages):
 
     for package in packages:
         status = session.run_command(
-            f"command -v {package} >/dev/null 2>&1", f"verify_{package}"
+            f"{package_probe(package)} >/dev/null 2>&1", f"verify_{package}"
         )
         if status != 0:
             raise GuestError(f"{package} is missing after the installation")
@@ -851,7 +866,7 @@ def main():
     port = int(os.environ.get("SSH_PORT", "2222"))
     password = os.environ.get("ROOT_PASSWORD", "")
     run_apt_upgrade = os.environ.get("RUN_APT_UPGRADE", "0") == "1"
-    packages = os.environ.get("GUEST_PACKAGES", "curl python3 gdb git").split()
+    packages = os.environ.get("GUEST_PACKAGES", "curl python3 gdb git libx11-data").split()
     rm_packages = os.environ.get("GUEST_RM_PACKAGES", "xorg* libx11* x11* emacs* font* libgdk* fortune* dconf*").split()
     custom_kernel = os.environ.get("CUSTOM_KERNEL", "")
     custom_overlay = os.environ.get("CUSTOM_OVERLAY", "")
