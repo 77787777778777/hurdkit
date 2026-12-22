@@ -39,6 +39,8 @@
 #endif
 
 #define WORKERS 4
+/* A worker reports its progress every this many cycles.  */
+#define PROGRESS 500
 /* A case that has not finished after this many seconds fails.  */
 #define CASE_TIMEOUT 1800
 
@@ -314,7 +316,15 @@ directory_cycles (void)
 	snprintf (name, sizeof name, "%s/pager-sync.%d", directory,
 		  (int) getpid ());
 	for (cycle = 0; cycle < cycles / WORKERS; cycle++)
-	  failures += directory_cycle (name, cycle);
+	  {
+	    failures += directory_cycle (name, cycle);
+	    /* Says where a filesystem that hangs stopped.  */
+	    if ((cycle + 1) % PROGRESS == 0)
+	      {
+		printf ("# worker %d: %ld cycles\n", worker, cycle + 1);
+		fflush (stdout);
+	      }
+	  }
 	if (failures)
 	  printf ("# %ld of %ld cycles failed\n", failures, cycle);
 	fflush (stdout);
@@ -349,12 +359,19 @@ syncfs_during_churn (void)
 	directory_cycle (name, round);
     }
   for (round = 0; round < cycles / 10; round++)
-    if (syncfs (fd))
-      {
-	if (!first)
-	  first = errno;
-	failures++;
-      }
+    {
+      if (syncfs (fd))
+	{
+	  if (!first)
+	    first = errno;
+	  failures++;
+	}
+      if ((round + 1) % (PROGRESS / 10) == 0)
+	{
+	  printf ("# %ld syncfs calls\n", round + 1);
+	  fflush (stdout);
+	}
+    }
   if (churner > 0)
     {
       char file[4096 + 8];
