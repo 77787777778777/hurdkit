@@ -12,6 +12,10 @@
    report an error for a directory that it did remove, and makes syncfs
    fail while files come and go.
 
+   The kernel can also terminate the object while a sync is waiting for
+   it.  It returns the dirty pages first, so the sync has to report
+   what became of writing them, not fail because the object is gone.
+
    The pager cases run a pager of their own and are Hurd only.  The
    directory cases work in DIRECTORY and run on Linux too, which checks
    their expectations.  The directory cases depend on timing: they can
@@ -87,6 +91,7 @@ struct user_pager_info
   int writes;
   char written;			/* first byte of the last page written */
   int fail_writes;
+  useconds_t write_delay;	/* how long a write takes */
 };
 
 error_t
@@ -101,6 +106,8 @@ error_t
 pager_write_page (struct user_pager_info *upi, vm_offset_t page,
 		  vm_address_t buffer)
 {
+  if (upi->write_delay)
+    usleep (upi->write_delay);
   if (upi->fail_writes)
     return EIO;
   upi->written = *(char *) buffer;
@@ -259,6 +266,51 @@ sync_after_termination (void)
   return bad;
 }
 
+/* Sync PAGER while the kernel terminates its object, and return what the
+   sync returned.  An object that must not be cached is terminated when
+   it is unmapped: the kernel returns the dirty page and then says that
+   the object is gone.  The page takes a while to write, so the sync is
+   issued before the pager has been told.  */
+static error_t
+sync_during_termination (struct pager *pager, struct user_pager_info *upi)
+{
+  char *memory = map_pager (pager);
+
+  memory[0] = 'w';
+  pager_change_attributes (pager, 0, MEMORY_OBJECT_COPY_DELAY, 1);
+  upi->write_delay = 2000000;
+  vm_deallocate (mach_task_self (), (vm_address_t) memory,
+		 PAGES * vm_page_size);
+  usleep (500000);
+  return pager_sync (pager, 1);
+}
+
+static int
+sync_while_terminating (void)
+{
+  static struct user_pager_info upi;
+  struct pager *pager = new_pager (&upi);
+  int bad;
+
+  bad = expect ("pager_sync", sync_during_termination (pager, &upi), 0);
+  if (upi.writes == 0 || upi.written != 'w')
+    {
+      printf ("# the dirty page was not written\n");
+      bad = 1;
+    }
+  return bad;
+}
+
+static int
+sync_while_terminating_reports_failed_write (void)
+{
+  static struct user_pager_info upi;
+  struct pager *pager = new_pager (&upi);
+
+  upi.fail_writes = 1;
+  return expect ("pager_sync", sync_during_termination (pager, &upi), EIO);
+}
+
 #endif /* __GNU__ */
 
 /* Make DIRECTORY, put a file in it, and take both away again.  Return 0
@@ -340,7 +392,7 @@ static int
 syncfs_during_churn (void)
 {
   char name[4096];
-  long round, failures = 0;
+  long round, failures = 0, first_round = 0;
   int fd, first = 0;
   pid_t churner;
 
@@ -363,12 +415,15 @@ syncfs_during_churn (void)
       if (syncfs (fd))
 	{
 	  if (!first)
-	    first = errno;
+	    {
+	      first = errno;
+	      first_round = round + 1;
+	    }
 	  failures++;
 	}
       if ((round + 1) % (PROGRESS / 10) == 0)
 	{
-	  printf ("# %ld syncfs calls\n", round + 1);
+	  printf ("# %ld syncfs calls, %ld failed\n", round + 1, failures);
 	  fflush (stdout);
 	}
     }
@@ -383,8 +438,8 @@ syncfs_during_churn (void)
       rmdir (name);
     }
   if (failures)
-    printf ("# %ld of %ld syncfs calls failed, the first with %s\n",
-	    failures, round, strerror (first));
+    printf ("# %ld of %ld syncfs calls failed, the first, call %ld, with %s\n",
+	    failures, round, first_round, strerror (first));
   return failures != 0 || churner < 0;
 }
 
@@ -407,6 +462,10 @@ main (int argc, char **argv)
   run_case ("sync reports a write that fails", sync_reports_failed_write);
   run_case ("sync after the kernel terminated the object",
 	    sync_after_termination);
+  run_case ("sync while the kernel terminates the object",
+	    sync_while_terminating);
+  run_case ("sync while the kernel terminates reports a write that fails",
+	    sync_while_terminating_reports_failed_write);
 #endif
   run_case ("rmdir succeeds for each directory it removes", directory_cycles);
   run_case ("syncfs succeeds while directories come and go",
