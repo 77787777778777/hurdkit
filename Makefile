@@ -1133,3 +1133,16 @@ rebuild: clean-images all
 # out-of-tree build tree.
 distclean:
 	$(RM) -r $(IMG_DIR) $(BUILD)
+
+
+.PHONY: release-torrent
+release-torrent:
+	cd img/ && mktorrent -v \
+	  -l 21 \
+	  -a udp://tracker.opentrackr.org:1337/announce \
+	  -a udp://open.stealth.si:80/announce \
+	  -a udp://tracker.torrent.eu.org:451/announce \
+	  -a udp://open.demonii.com:1337/announce \
+	  -o hurdkit-`date +%s`.torrent \
+	  hurdkit-release.qcow2.xz
+
