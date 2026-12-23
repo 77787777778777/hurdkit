@@ -191,6 +191,9 @@ HURD_SERVERS_SUBDIRS  := auth proc exec startup mach-defpager term \
 # when the 3p trees change.
 HURD_SOURCES := $(shell find 3p/hurd -type f -not -path '*/.git/*' \
 	-not -name '*.o' -not -name '*.a' -not -name '*.so' -not -name '*.so.*' 2>/dev/null)
+# 9pfs is built inside its source tree, next to the files that MIG generates:
+# only what git tracks there is a source.
+NINEPFS_SOURCES := $(wildcard $(addprefix 3p/9pfs/,$(shell git -C 3p/9pfs ls-files 2>/dev/null)))
 
 # Number of vCPUs for the SMP test harness (default 2; must equal
 # GNUMACH_NCPUS for the SMP kernel build or gnumach's ACPI parse aborts).
@@ -794,15 +797,16 @@ $(LIBPCIACCESS_FP_FILE): $(LIBPCIACCESS_SOURCES) toolchain/Makefile toolchain/pi
 	$(MAKE) -C toolchain libpciaccess $(TOOLCHAIN_VIRTIO_MSIX_ARG) FORCE_LIBPCIACCESS=$(FORCE_LIBPCIACCESS)
 	touch $@
 
-# Build the cross-compiled artifacts on demand (only if missing) without
-# forcing a full rebuild of the phony toolchain targets on every make run.
-$(BUILD)/hurd/storeio/storeio.static:
+# Build the cross-compiled artifacts when they are missing or older than
+# their sources, without forcing a full rebuild of the phony toolchain
+# targets on every make run.
+$(BUILD)/hurd/storeio/storeio.static: $(HURD_SOURCES) toolchain/Makefile toolchain/pins.mk
 	$(MAKE) -C toolchain storeio CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
 $(VIRTIO_9P_BIN): $(LIBPCIACCESS_FP_FILE)
 	$(MAKE) -C toolchain virtio-9p $(TOOLCHAIN_VIRTIO_ARGS)
 
-3p/9pfs/9pfs:
+3p/9pfs/9pfs: $(NINEPFS_SOURCES)
 	$(MAKE) -C toolchain 9pfs CFLAGS="$(CFLAGS)" $(TOOLCHAIN_OVERLAY_ARG)
 
 # Track the gnumach source tree so edits trigger a rebuild (the build copies
