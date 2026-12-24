@@ -68,7 +68,7 @@ ROOT_PASSWORD := hurdkit
 # The in-VM package upgrade is off by default: the sid archive ships a
 # hurd-dev that cannot be unpacked on Hurd. Set it to 1 to run
 # "apt-get update" and "apt-get upgrade" during the provisioning.
-RUN_APT_UPGRADE := 0
+RUN_APT_UPGRADE ?= 0
 # The packages that the guest gets during the provisioning. The list can be
 # changed, and the provisioning installs the packages that are missing.
 # libx11-data supplies the X11 Compose tables that the Hurd console's
