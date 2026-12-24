@@ -886,6 +886,9 @@ GLIBC_SHIPPED_LIBS := \
 	libBrokenLocale.so.1
 GLIBC_SHIPPED_PREREQS := $(addprefix $(PREFIX)/lib/,$(GLIBC_SHIPPED_LIBS))
 
+glibc-libs-clean:
+	rm $(GLIBC_SHIPPED_PREREQS)
+
 $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py \
         $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp \
         $(BUILD)/hurd-servers/libpipe/libpipe.so.0.3 \

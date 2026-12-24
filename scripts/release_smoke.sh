@@ -90,8 +90,8 @@ if [[ ! -d "$HOSTSHARE_PATH" ]]; then
     mkdir -p "$HOSTSHARE_PATH"
 fi
 
-SSH_KEY="$HOSTSHARE_PATH/id_rsa"
-SSH_PUB="$HOSTSHARE_PATH/id_rsa.pub"
+SSH_KEY="$HOSTSHARE_PATH/id_ecdsa"
+SSH_PUB="$HOSTSHARE_PATH/id_ecdsa.pub"
 
 # --- helpers --------------------------------------------------------------
 
@@ -209,8 +209,8 @@ timeout 120 sshpass -f "$TMP_DIR/password" ssh "${SSH_BASE_OPTS[@]}" \
     -o PasswordAuthentication=yes \
     'settrans -c /dev/virtio-9p0 /hurd/virtio-9p --mount-tag=hostshare &&
     settrans -c /mnt /hurd/9pfs /dev/virtio-9p0 &&
-    ssh-keygen -t ecdsa -b 384 -f /mnt/id_rsa -N "" &&
-    cat /mnt/id_rsa.pub >> /root/.ssh/authorized_keys &&
+    ssh-keygen -t ecdsa -b 384 -f /mnt/id_ecdsa -N "" &&
+    cat /mnt/id_ecdsa.pub >> /root/.ssh/authorized_keys &&
     sed -i "s/^PermitRootLogin .*/PermitRootLogin prohibit-password/" /etc/ssh/sshd_config.d/10-local.conf &&
     sed -i "s/^PasswordAuthentication .*/PasswordAuthentication no/" /etc/ssh/sshd_config.d/10-local.conf &&
     grep -q "^PermitRootLogin prohibit-password" /etc/ssh/sshd_config.d/10-local.conf &&
