@@ -228,7 +228,8 @@ SHA256SUM     ?= sha256sum
 .PHONY: virtio-net-image virtio-net-connectivity-test
 .PHONY: virtio-bench-image virtio-bench-vnet-image virtio-bench hurd-vm-image
 .PHONY: run-smp-tests run-up-tests smp-image up-image
-.PHONY: virtio-clean gnumach-clean hurd-servers-clean
+.PHONY: virtio-clean gnumach-clean hurd-servers-clean glibc-clean
+.PHONY: clean-artifacts clean-shared
 .PHONY: release-image
 
 # The default builds the whole image pipeline, with every intermediate
@@ -592,7 +593,8 @@ gnumach-kernel: fetch-3p ; $(MAKE) -C toolchain gnumach-kernel $(TOOLCHAIN_OVERL
 	GNUMACH_TICKLESS=$(GNUMACH_TICKLESS) \
 	GNUMACH_COUNTERS=$(GNUMACH_COUNTERS) \
 	GNUMACH_DEVICE_DRIVERS=$(GNUMACH_DEVICE_DRIVERS)
-gnumach-clean: ; $(RM) -r $(BUILD)/gnumach-kernel $(BUILD)/gnumach-kernel-src
+gnumach-clean: ; $(RM) -r $(BUILD)/gnumach-kernel $(BUILD)/gnumach-kernel-src \
+	$(BUILD)/gnumach $(BUILD)/gnumach-src
 smp-kernel: fetch-3p ; $(MAKE) -C toolchain gnumach-kernel $(TOOLCHAIN_OVERLAY_ARG) \
 	GNUMACH_DIR=$(abspath $(GNUMACH_DIR)) GNUMACH_NCPUS=2
 up-kernel: fetch-3p ; $(MAKE) -C toolchain gnumach-kernel $(TOOLCHAIN_OVERLAY_ARG) \
@@ -606,10 +608,57 @@ virtio-net: fetch-3p    ; $(MAKE) -C toolchain virtio-net $(TOOLCHAIN_VIRTIO_NET
 virtio-input: fetch-3p     ; $(MAKE) -C toolchain virtio-input $(TOOLCHAIN_VIRTIO_ARGS)
 virtio-serial: fetch-3p    ; $(MAKE) -C toolchain virtio-serial $(TOOLCHAIN_VIRTIO_ARGS)
 virtio-vsock: fetch-3p     ; $(MAKE) -C toolchain virtio-vsock $(TOOLCHAIN_VIRTIO_ARGS)
-virtio-clean: fetch-3p ; $(MAKE) -C toolchain virtio-clean VIRTIO_DIR=$(VIRTIO_DIR) $(TOOLCHAIN_OVERLAY_ARG)
+# Clean generated virtio artifacts in every configured driver tree, both
+# the default INTx layout under legacy/ and the opt-in MSI-X layout at the
+# top level.  The build outputs are listed explicitly (derived from the
+# virtio .gitignore) so tracked sources and untracked notes (stuff/, .crush/)
+# are never removed.  The private per-checkout MSI-X staging tree is removed
+# too, so the next build restages it from VIRTIO_DIR.
+virtio-clean:
+	@if [ -d "$(VIRTIO_DIR)" ] && [ -f "$(VIRTIO_DIR)/Makefile" ]; then \
+	    $(MAKE) -C "$(VIRTIO_DIR)" clean >/dev/null 2>&1 || true; \
+	    $(MAKE) -C "$(VIRTIO_DIR)" clean VIRTIO_MSIX=1 >/dev/null 2>&1 || true; \
+	fi
+	@if [ "$(VIRTIO_NET_DIR)" != "$(VIRTIO_DIR)" ] && [ -d "$(VIRTIO_NET_DIR)" ] \
+	    && [ -f "$(VIRTIO_NET_DIR)/Makefile" ]; then \
+	    $(MAKE) -C "$(VIRTIO_NET_DIR)" clean >/dev/null 2>&1 || true; \
+	    $(MAKE) -C "$(VIRTIO_NET_DIR)" clean VIRTIO_MSIX=1 >/dev/null 2>&1 || true; \
+	fi
+	@for d in $(sort $(VIRTIO_DIR) $(VIRTIO_NET_DIR)); do \
+	    [ -d "$$d" ] || continue; \
+	    rm -rf "$$d/legacy"; \
+	    rm -f "$$d"/*.o "$$d"/*.d "$$d"/*.sdefsi* \
+	        "$$d"/*Server.c "$$d"/vserDeviceReply.c "$$d"/*_S.h \
+	        "$$d"/.mode-stamp "$$d"/device-legacy.defs* \
+	        "$$d"/virtio-9p "$$d"/virtio-balloon "$$d"/virtio-blk \
+	        "$$d"/virtio-blk.static "$$d"/virtio-blk.static.* \
+	        "$$d"/vblk-client "$$d"/virtio-net "$$d"/vnet-client \
+	        "$$d"/virtio-gpu "$$d"/virtio-gpu-console.so \
+	        "$$d"/virtio-input "$$d"/virtio-input-console.so \
+	        "$$d"/virtio-modern-test "$$d"/virtio-serial "$$d"/vser-client \
+	        "$$d"/virtio-vsock "$$d"/vvsock-client "$$d"/virtio-vsock-proxy; \
+	done
+	$(RM) -r $(BUILD)/virtio-msix
 storeio: fetch-3p       ; $(MAKE) -C toolchain storeio $(TOOLCHAIN_OVERLAY_ARG)
 hurd-servers: fetch-3p   ; $(MAKE) -C toolchain hurd-servers $(TOOLCHAIN_OVERLAY_ARG)
-hurd-servers-clean:      ; rm -rf $(BUILD)/hurd-servers $(BUILD)/hurd-servers-src
+# All Hurd out-of-tree build trees (servers, storeio, libstore, libtrivfs,
+# libirqhelp, libmachdev) plus 9pfs.  The other prefix-installed library
+# build trees (parted, libuuid, libpciaccess, libgpg-error, libgcrypt) are
+# included with their shared-prefix installs.
+hurd-servers-clean:
+	rm -rf $(BUILD)/hurd-servers $(BUILD)/hurd-servers-src \
+	    $(BUILD)/hurd $(BUILD)/hurd-src \
+	    $(BUILD)/hurd-libstore $(BUILD)/hurd-libstore-src \
+	    $(BUILD)/machdev $(BUILD)/machdev-src \
+	    $(BUILD)/libuuid \
+	    $(BUILD)/parted $(BUILD)/parted-src \
+	    $(BUILD)/libpciaccess $(BUILD)/libpciaccess-static \
+	    $(BUILD)/gpg-error $(BUILD)/gpg-error-src \
+	    $(BUILD)/gcrypt $(BUILD)/gcrypt-src
+	$(RM) $(BUILD)/gcrypt-smoke $(BUILD)/gcrypt-smoke.c $(BUILD)/gcrypt-smoke.o
+	@if [ -f 3p/9pfs/Makefile ]; then \
+	    $(MAKE) -C 3p/9pfs clean; \
+	fi
 libpciaccess: fetch-3p   ; $(MAKE) -C toolchain libpciaccess $(TOOLCHAIN_VIRTIO_MSIX_ARG) FORCE_LIBPCIACCESS=$(FORCE_LIBPCIACCESS)
 libpciaccess-clean:      ; $(MAKE) -C toolchain libpciaccess-clean $(TOOLCHAIN_VIRTIO_MSIX_ARG)
 virtio-blk-static: fetch-3p ; $(MAKE) -C toolchain virtio-blk-static $(TOOLCHAIN_VIRTIO_ARGS)
@@ -887,7 +936,9 @@ GLIBC_SHIPPED_LIBS := \
 GLIBC_SHIPPED_PREREQS := $(addprefix $(PREFIX)/lib/,$(GLIBC_SHIPPED_LIBS))
 
 glibc-libs-clean:
-	rm $(GLIBC_SHIPPED_PREREQS)
+	$(RM) $(GLIBC_SHIPPED_PREREQS)
+
+glibc-clean: ; $(RM) -r $(BUILD)/glibc
 
 $(HURD_VM_IMG): $(TEST_IMG) scripts/provision_stage.sh scripts/provision_guest.py \
         $(BUILD)/gnumach-kernel/gnumach $(BUILD)/hurd-servers/.stamp \
@@ -1152,6 +1203,79 @@ rebuild: clean-images all
 # out-of-tree build tree.
 distclean:
 	$(RM) -r $(IMG_DIR) $(BUILD)
+
+# Installed libraries in the shared cross prefix built by the image-facing
+# stages: Hurd, glibc, libpciaccess, parted/uuid, gpg-error/gcrypt.  The
+# stages skip on installed-artifact existence, so clearing these forces a
+# rebuild; compilers, mig, headers, the GCC runtime and binutils stay in
+# place.  PREFIX is shared between checkouts, so this rule touches no
+# per-checkout tree and should be run only when no other checkout is
+# building (a separate rule so a workbranch can clear only these installs).
+# The per-checkout MSI_PREFIX shadow installs are cleaned by clean-artifacts.
+# Rebuild the shared prefix with "make toolchain" after this rule: the stages
+# are order-dependent, so glibc must be reinstalled before libpciaccess and
+# the Hurd libraries can relink.
+HURD_PREFIX_LIBS := \
+	libbpf libcons libdiskfs libfshelp libftpconn libhurdbugaddr \
+	libhurd-slab libihash libiohelp libirqhelp liblwip libmachdev \
+	libnetfs libpager libpipe libports libps libshouldbeinlibc \
+	libstore libtrivfs
+EXTRA_PREFIX_LIBS := \
+	libparted libparted-fs-resize libuuid libpciaccess \
+	libgpg-error libgcrypt
+GLIBC_PREFIX_LIBS := \
+	libc libc_malloc_debug libm libmvec libpthread libdl librt \
+	libresolv libanl libutil libBrokenLocale libhurduser libmachuser
+GLIBC_PREFIX_PROGRAMS := \
+	bin/gencat bin/getconf bin/getent bin/iconv bin/ldd bin/ld.so \
+	bin/locale bin/localedef bin/makedb bin/mtrace bin/pcprofiledump \
+	bin/sotruss bin/sprof bin/tzselect bin/xtrace bin/zdump \
+	sbin/iconvconfig sbin/nscd sbin/sln sbin/zic \
+	libexec/pt_chown
+GPGCRYPT_PREFIX_PROGRAMS := \
+	bin/dumpsexp bin/gpg-error bin/gpgrt-config bin/hmac256 \
+	bin/libgcrypt-config bin/mpicalc
+
+clean-shared:
+	@set -e; \
+	libdir='$(PREFIX)/lib'; \
+	for lib in $(HURD_PREFIX_LIBS) $(EXTRA_PREFIX_LIBS) $(GLIBC_PREFIX_LIBS); do \
+	    rm -f "$$libdir/$$lib.a" "$$libdir/$${lib}_pic.a" \
+	        "$$libdir/$$lib.so" "$$libdir/$$lib.so."* \
+	        "$$libdir/$$lib.la"; \
+	done; \
+	rm -f "$$libdir"/libstore_*.a \
+	    "$$libdir"/libstore_*.so* \
+	    "$$libdir"/libm-*.a \
+	    "$$libdir"/libnss_*.so* \
+	    "$$libdir"/libpthread2.a "$$libdir"/libpthread_syms.a \
+	    "$$libdir"/libg.a "$$libdir"/libmcheck.a \
+	    "$$libdir"/libmemusage.so "$$libdir"/libpcprofile.so \
+	    "$$libdir"/libcrt.a "$$libdir"/libcrt_nonshared.a \
+	    "$$libdir"/ld-*.so.* "$$libdir"/ld.so \
+	    "$$libdir"/crt0.o "$$libdir"/crt1.o "$$libdir"/crti.o \
+	    "$$libdir"/crtn.o "$$libdir"/Scrt1.o "$$libdir"/Mcrt1.o \
+	    "$$libdir"/gcrt0.o "$$libdir"/gcrt1.o \
+	    "$$libdir"/grcrt0.o "$$libdir"/grcrt1.o \
+	    "$$libdir"/rcrt0.o "$$libdir"/rcrt1.o \
+	    "$$libdir"/libpciaccess.fp \
+	    "$$libdir"/pkgconfig/pciaccess.pc \
+	    "$$libdir"/pkgconfig/gpg-error.pc \
+	    "$$libdir"/pkgconfig/libgcrypt.pc \
+	    "$$libdir"/pkgconfig/lwip.pc; \
+	rm -rf "$$libdir/gconv" "$$libdir/audit"; \
+	for f in $(GLIBC_PREFIX_PROGRAMS) $(GPGCRYPT_PREFIX_PROGRAMS); do \
+	    rm -f "$(PREFIX)/$$f"; \
+	done; \
+	rm -rf "$(PREFIX)/libexec/getconf"
+
+# Clear all binaries and intermediate build artifacts inserted after the
+# accounts image: gnumach, Hurd servers/libraries, glibc, virtio, 9pfs and
+# their link-time libraries.  clean-shared is part of the aggregate because
+# the toolchain stages skip on installed-artifact existence; it can also be
+# run alone (see above).
+clean-artifacts: gnumach-clean hurd-servers-clean virtio-clean glibc-clean clean-shared
+	$(RM) -r $(BUILD)/msi-prefix $(MSI_PREFIX)
 
 
 .PHONY: release-torrent
